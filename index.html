@@ -24,7 +24,7 @@
   #big.busy { background: #8f9aa9; }
   #big.titles { background: #6fc08a; }
   #big.reading { background: #e8755f; }
-  #video { width: 100%; max-height: 26vh; object-fit: contain; background: #000; border-radius: 14px; margin-top: 14px; }
+  #video, #shot { display: block; width: 100%; max-height: 26vh; object-fit: contain; background: #000; border-radius: 14px; margin-top: 14px; }
   #info { margin: 14px 0; white-space: pre-line; color: #c9d0da; }
   #text { white-space: pre-wrap; overflow-wrap: anywhere; }
   .row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
@@ -51,8 +51,8 @@
     </select>
     <label for="model">Modèle pour les titres et la lecture normale</label>
     <select id="model">
+      <option value="gemini-3.5-flash-lite">Le plus rapide (3.5 Flash-Lite, conseillé)</option>
       <option value="gemini-3.6-flash">Équilibré (3.6 Flash)</option>
-      <option value="gemini-3.5-flash-lite">Le plus rapide (3.5 Flash-Lite)</option>
       <option value="gemini-3.8-flash">Le plus soigné (3.8 Flash)</option>
     </select>
     <label for="rate">Vitesse de la voix de l'iPhone : <span id="rateVal"></span></label>
@@ -61,12 +61,13 @@
     <input id="pause" type="range" min="1" max="6" step="0.5">
     <button id="start" class="primary">Démarrer</button>
     <p id="setupMsg" role="alert"></p>
-    <p class="note">Version 6</p>
+    <p class="note">Version 7</p>
   </section>
 
   <section id="app" hidden>
     <button id="big">Appuyer</button>
-    <video id="video" playsinline muted autoplay></video>
+    <video id="video" playsinline muted autoplay hidden></video>
+    <img id="shot" alt="Dernière photo prise" hidden>
     <div id="info" aria-live="off"></div>
     <div id="text"></div>
     <div class="row">
@@ -91,6 +92,7 @@ const P_TITLES = `Tu aides une personne qui voit mal à lire son journal. Regard
 Donne le titre de chaque article dont on peut lire au moins une partie du texte. N'en oublie aucun.
 Un intertitre à l'intérieur d'un article n'est pas un titre, sauf si la page ne contient qu'un seul article : dans ce cas, donne ses intertitres.
 Ignore les publicités, les noms de rubrique et les titres dont le texte n'est pas visible.
+Si la page commence par un texte sans titre, placé avant le premier titre, commence la liste par la ligne : Début de la page
 Si la page contient du texte mais aucun titre (roman, lettre, note, suite d'un article), réponds seulement : Texte de la page
 S'il n'y a aucun texte lisible, réponds : AUCUN
 Un titre par ligne, sans numéro, sans commentaire.`;
@@ -99,7 +101,8 @@ const WHOLE = 'Toute la page';
 // Gemini peut répondre « Texte de la page » avec une variante, ou recopier une phrase entière : ce n'est pas un titre
 const noTitle = t => !!t && (/texte de (la|cette) page|(aucun|pas de|sans) titre/i.test(t) || t.length > 180);
 const wholePage = t => t === WHOLE || noTitle(t);
-const pArticle = t => wholePage(t) ? `Tu es la voix d'une personne qui voit mal. Sur cette photo, lis intégralement tout le texte de la page, mot pour mot, de la première à la dernière ligne visible, en respectant l'ordre des colonnes.
+const pArticle = t => /^début de la page\.?$/i.test(t || '') ? `Tu es la voix d'une personne qui voit mal. Sur cette photo, lis le texte sans titre placé au début de la page, mot pour mot, de sa première ligne jusqu'au premier titre exclu, en respectant l'ordre des colonnes.
+Ne résume rien, ne reformule rien et n'ajoute aucun commentaire. Recolle les mots coupés en fin de ligne. Si un mot est illisible, signale-le. Ne lis pas les légendes, les publicités ni la page voisine. Texte simple, sans mise en forme.` : wholePage(t) ? `Tu es la voix d'une personne qui voit mal. Sur cette photo, lis intégralement tout le texte de la page, mot pour mot, de la première à la dernière ligne visible, en respectant l'ordre des colonnes.
 Si deux pages sont visibles, lis d'abord celle de gauche, puis celle de droite. Ne lis pas les numéros de page.
 Ne résume rien, ne reformule rien et n'ajoute aucun commentaire. Recolle les mots coupés en fin de ligne. Si un mot est illisible, signale-le.
 Si le texte est coupé par le bord de la photo, termine par « La suite n'est pas visible. » Texte simple, sans mise en forme.` : `Tu es la voix d'une personne qui voit mal. Sur cette photo, lis intégralement ${which(t)}, mot pour mot, du titre jusqu'à la dernière phrase, en respectant l'ordre des colonnes.
@@ -149,13 +152,13 @@ async function openCamera() {
     audio: false,
     video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } }
   });
-  $('video').srcObject = stream;
+  $('video').srcObject = stream; $('video').hidden = false; $('shot').hidden = true;
   await $('video').play().catch(() => {});
 }
 // Caméra éteinte entre deux lectures : pas de chauffe, pas d'image filmée en permanence
 function closeCamera() {
   stream?.getTracks().forEach(t => t.stop());
-  stream = null; $('video').srcObject = null;
+  stream = null; $('video').srcObject = null; $('video').hidden = true;
 }
 async function keepAwake() {
   try { if (navigator.wakeLock) wake = await navigator.wakeLock.request('screen'); } catch {}
@@ -168,7 +171,7 @@ function shrink(src, w, h, max, q) {
   return { data: c.toDataURL('image/jpeg', q).split(',')[1], size: `${c.width} × ${c.height}` };
 }
 function toJpeg(src, w, h) {
-  const full = shrink(src, w, h, 3400, 0.82);
+  const full = shrink(src, w, h, 3400, 0.76);
   return { data: full.data, small: { data: shrink(src, w, h, 1600, 0.7).data },
     label: `${full.size}, ${Math.round(full.data.length * 0.75 / 1024)} Ko` };
 }
@@ -235,15 +238,42 @@ async function ask(model, prompt, img, onText, signal) {
     throw e;
   } finally { clearTimeout(timer); signal.removeEventListener('abort', stop); }
 }
-// Second essai automatique, seulement si rien n'a encore été reçu
-async function askRetry(prompt, img, onText, signal) {
-  const first = $('model').value;
-  const second = first === FALLBACK ? 'gemini-3.6-flash' : FALLBACK;
-  try { return await ask(first, prompt, img, onText, signal); }
-  catch (e) {
-    if (signal.aborted || e.partial || [401, 403].includes(e.status)) throw e;
-    return await ask(second, prompt, img, onText, signal);
-  }
+// Si le premier modèle tarde, le second démarre sans attendre : le premier qui répond l'emporte
+function askRetry(prompt, img, onText, signal, onWinner) {
+  const first = $('model').value, second = first === FALLBACK ? 'gemini-3.6-flash' : FALLBACK;
+  return new Promise((resolve, reject) => {
+    const ctls = []; let winner = null, started = 0, failed = 0, over = false, timer = 0;
+    const end = (f, v) => { if (over) return; over = true; clearTimeout(timer); signal.removeEventListener('abort', stop); f(v); };
+    const stop = () => { ctls.forEach(c => c.abort()); end(reject, new Error('arrêt')); };
+    signal.addEventListener('abort', stop);
+    if (signal.aborted) return stop();
+    const launch = model => {
+      if (over || winner || ctls[model]) return;
+      const c = new AbortController(); ctls[model] = c; ctls.push(c); started++;
+      ask(model, prompt, img, t => {
+        if (over) return;
+        if (!winner) { winner = model; clearTimeout(timer); ctls.forEach(x => { if (x !== c) x.abort(); }); onWinner?.(model); }
+        if (winner === model) onText(t);
+      }, c.signal).then(v => { if (winner === model) end(resolve, v); }, e => {
+        if (winner && winner !== model) return;
+        failed++;
+        if (winner === model || [401, 403].includes(e.status)) { ctls.forEach(x => x.abort()); return end(reject, e); }
+        if (started === 1) launch(second); else if (failed === started) end(reject, e);
+      });
+    };
+    launch(first);
+    timer = setTimeout(() => launch(second), first === FALLBACK ? 3000 : 5000);
+  });
+}
+// Lecture d'un article, lancée d'avance pendant l'annonce de son titre
+function startArticle(title, img, signal) {
+  const c = new AbortController(), abort = () => c.abort();
+  if (signal.aborted) abort(); else signal.addEventListener('abort', abort);
+  const a = { chunks: [], listener: null, error: null, model: '', abort };
+  a.done = askRetry(pArticle(title), img, t => { a.chunks.push(t); a.listener?.(t); }, c.signal, m => { a.model = m; });
+  a.done.catch(e => { a.error = e; });
+  a.listen = f => { a.chunks.forEach(f); a.listener = f; };
+  return a;
 }
 
 /* ---------- Gemini Live : la voix arrive directement ---------- */
@@ -376,26 +406,28 @@ async function session(getImage) {
     if (!alive()) return;
     const shot = ((performance.now() - tp) / 1000).toFixed(1);
     img.label += `, prise en ${shot} s`;
+    $('shot').src = 'data:image/jpeg;base64,' + img.small.data; $('shot').hidden = false;
     const t0 = performance.now(), secs = () => ((performance.now() - t0) / 1000).toFixed(1);
     const direct = $('mode').value === 'premier';
     let first = '', choice = '', auto = false;
+    const ready = [], text = $('engine').value === 'texte';
     if (!direct) {
     const wait = say('Je regarde.');
 
     // 1. Titres
     const titles = [], q = queue();
-    let buf = '', error = null, listed = false, alone = false;
+    let buf = '', error = null, listed = false, alone = false, titleModel = '';
     const add = l => {
       l = l.replace(/^[\s*#\-•]*(\d+\s*[.):]\s*)?/, '').replace(/[*_]+/g, '').trim();
       if (!l || /^aucun\.?$/i.test(l) || (titles.length && noTitle(l))) return;
-      if (!first) { first = secs(); info(`Photo : ${img.label}\nPremier titre reçu en ${first} s`); }
+      if (!first) { first = secs(); info(`Photo : ${img.label}\nPremier titre reçu en ${first} s (${titleModel})`); first += ` s (${titleModel})`; }
       titles.push(l); q.push(l);
       $('text').textContent = titles.map((t, i) => `${i + 1}. ${t}`).join('\n');
     };
     askRetry(P_TITLES, img.small, t => {
       if (!alive()) return;
       buf += t; const ls = buf.split('\n'); buf = ls.pop(); ls.forEach(add);
-    }, signal).then(() => {
+    }, signal, m => { titleModel = m; }).then(() => {
       if (!alive()) return;
       add(buf);
       // dernier choix de la liste, utile si les titres sont mal repérés
@@ -416,6 +448,7 @@ async function session(getImage) {
     let i = 0;
     while (title !== null && picked === null) {
       current = i++; currentSince = performance.now();
+      if (text) ready[current] = startArticle(title, img, signal);
       await say(title + '.');
       if (!alive()) return;
       const single = () => listed && titles.length === 1;   // un seul titre : rien à choisir
@@ -433,12 +466,13 @@ async function session(getImage) {
 
     // 2. Article choisi, lu phrase par phrase dès réception
     choice = titles[picked]; auto = alone;
+    ready.forEach((x, k) => { if (k !== picked) x.abort(); });
     }
     setState('reading'); $('text').textContent = choice ? choice + '\n\n' : '';
     const t1 = performance.now(), sq = queue();
     const times = name => {
       const t = ((performance.now() - t1) / 1000).toFixed(1);
-      info(`Photo : ${img.label}\n${first ? `Premier titre reçu en ${first} s\n` : ''}Début de l'article reçu en ${t} s (${name})`);
+      info(`Photo : ${img.label}\n${first ? `Premier titre reçu en ${first}\n` : ''}Début de l'article reçu en ${t} s (${name})`);
     };
     const intro = say(auto ? 'Je lis.' : choice === WHOLE ? 'Je lis toute la page.' : noTitle(choice) ? 'Cette page n\'a pas de titre. Je lis le texte.' : choice ? 'Je lis : ' + choice + '.' : 'Je lis.');
     let liveError = '';
@@ -458,14 +492,17 @@ async function session(getImage) {
       }
     }
     let sb = '', aerr = null, reason = '', t2 = '';
-    askRetry(pArticle(choice), img, t => {
+    let art = ready[picked];
+    if (!art || (art.error && !art.chunks.length)) art = startArticle(choice, img, signal);
+    art.listen(t => {
       if (!alive()) return;
-      if (!t2) { t2 = '1'; times('Gemini normal'); info($('info').textContent + liveError); }
+      if (!t2) { t2 = '1'; times(art.model); info($('info').textContent + liveError); }
       $('text').textContent += t;
       sb += t.replace(/\s*\n\s*/g, ' ');
       let m;
       while ((m = sb.match(/^.{25,}?[.!?…](?:\s*[»"])?(?=\s)/))) { sq.push(m[0]); sb = sb.slice(m[0].length); }
-    }, signal).then(r => { reason = r; if (alive() && sb.trim()) sq.push(sb); })
+    });
+    art.done.then(r => { reason = r; if (alive() && sb.trim()) sq.push(sb); })
       .catch(e => { aerr = e; if (alive() && sb.trim()) sq.push(sb); }).finally(() => sq.close());
 
     await intro;
@@ -479,7 +516,7 @@ async function session(getImage) {
     if (!alive()) return;
     info('Erreur : ' + e.message);
     await say([401, 403].includes(e.status) ? 'La clé Google est refusée.' : 'Je n\'ai pas réussi. Appuyez de nouveau.');
-  } finally { if (alive()) setState('idle'); }
+  } finally { if (alive()) { ctl.abort(); setState('idle'); } }   // coupe les lectures préparées pour rien
 }
 
 function press() {
@@ -517,7 +554,8 @@ $('file').addEventListener('change', () => {
 $('settings').addEventListener('click', () => { cancel(); setState('idle'); $('app').hidden = true; $('setup').hidden = false; });
 $('start').addEventListener('click', async () => {
   if (!$('key').value.trim()) { $('setupMsg').textContent = 'Collez d\'abord votre clé Google.'; return; }
-  for (const k of ['key', 'mode', 'model', 'rate', 'pause']) store.set(k, $(k).value.trim());
+  store.set('modele7', $('model').value);
+  for (const k of ['key', 'mode', 'rate', 'pause']) store.set(k, $(k).value.trim());
   store.set('moteur3', $('engine').value);
   $('setupMsg').textContent = '';
   pickVoice(); openAudio();
@@ -538,8 +576,8 @@ const show = () => {
   $('pauseVal').textContent = String($('pause').value).replace('.', ',');
 };
 $('key').value = store.get('key', '');
-$('model').value = store.get('model', 'gemini-3.6-flash');
-if (!$('model').value) $('model').value = 'gemini-3.6-flash';
+$('model').value = store.get('modele7', FALLBACK);
+if (!$('model').value) $('model').value = FALLBACK;
 $('engine').value = store.get('moteur3', 'texte');
 $('mode').value = store.get('mode', 'titres');
 $('rate').value = store.get('rate', '0.9');
