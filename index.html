@@ -60,6 +60,7 @@
     <input id="pause" type="range" min="1" max="6" step="0.5">
     <button id="start" class="primary">Démarrer</button>
     <p id="setupMsg" role="alert"></p>
+    <p class="note">Version 2</p>
   </section>
 
   <section id="app" hidden>
@@ -275,11 +276,14 @@ function liveOnce(setup, title, img, gate, on, signal) {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket('wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=' + encodeURIComponent($('key').value.trim()));
     ws.binaryType = 'arraybuffer';
-    const player = pcmPlayer(gate);
+    // On vérifie les premiers mots avant de laisser parler Live
+    let release, start = ''; const checked = new Promise(res => { release = res; });
+    const blind = () => /\b(ne (vois|peux|parviens)|n'ai pas (reçu|accès)|n'avez pas (fourni|envoyé|joint)|(fournir|envoyer|partager|montrer)[^.]{0,30}(photo|image|article))/i.test(start.replace(/’/g, "'"));
+    const player = pcmPlayer(Promise.all([gate, checked]));
     let ready = false, heard = false, over = false, timer = 0;
     const close = () => { clearTimeout(timer); signal.removeEventListener('abort', abort); try { ws.close(); } catch {} };
-    const fail = m => { if (over) return; over = true; close(); const e = new Error(m); e.partial = heard; e.ready = ready;
-      if (heard) player.drained().then(() => reject(e)); else { player.kill(); reject(e); } };
+    const fail = (m, unseen) => { if (over) return; over = true; close(); if (!unseen) release(); const e = new Error(m); e.partial = heard && !unseen; e.ready = ready;
+      if (e.partial) player.drained().then(() => reject(e)); else { player.kill(); reject(e); } };
     const abort = () => { if (!over) { over = true; close(); reject(new Error('arrêt')); } player.kill(); };
     signal.addEventListener('abort', abort);
     const arm = ms => { clearTimeout(timer); timer = setTimeout(() => fail('Live ne répond plus'), ms); };
@@ -291,19 +295,27 @@ function liveOnce(setup, title, img, gate, on, signal) {
       if (over) return;
       if (m.setupComplete) {
         ready = true; arm(20000);
-        ws.send(JSON.stringify({ realtimeInput: { video: { data: img.data, mimeType: 'image/jpeg' } } }));
-        await sleep(400);                  // l'image doit arriver avant la demande
-        if (!over) ws.send(JSON.stringify({ realtimeInput: { text: pArticle(title) } }));
+        // photo et consigne dans un même message : envoyée comme image vidéo, la photo n'est pas vue avec une demande écrite
+        ws.send(JSON.stringify({ clientContent: { turnComplete: true, turns: [{ role: 'user', parts: [
+          { inlineData: { mimeType: 'image/jpeg', data: img.data } }, { text: pArticle(title) }] }] } }));
         return;
       }
       const c = m.serverContent; if (!c) return;
       arm(20000);
       for (const p of c.modelTurn?.parts || []) if (p.inlineData?.data) {
-        if (!heard) { heard = true; on.first(); }
+        if (!heard) { heard = true; on.first(); setTimeout(() => { if (!over && !blind()) release(); }, 2500); }
         player.push(p.inlineData.data);
       }
-      if (c.outputTranscription?.text) on.text(c.outputTranscription.text);
+      if (c.outputTranscription?.text) {
+        if (start.length < 160) {
+          start += c.outputTranscription.text;
+          if (blind()) return fail('Live n\'a pas vu la photo', true);
+          if (start.length > 70) release();
+        }
+        on.text(c.outputTranscription.text);
+      }
       if (c.turnComplete) {
+        release();
         if (!heard) return fail('Live n\'a rien dit');
         over = true; close();
         await player.drained();
@@ -353,7 +365,7 @@ async function session(getImage) {
     const direct = $('mode').value === 'premier';
     let first = '', choice = '';
     if (!direct) {
-    const wait = say('Je cherche les titres.');
+    const wait = say('Je cherche les titres. Appuyez quand un titre vous intéresse.');
 
     // 1. Titres
     const titles = [], q = queue();
@@ -418,6 +430,7 @@ async function session(getImage) {
       } catch (e) {
         if (!alive()) return;
         if (e.partial) { info($('info').textContent + '\nLecture interrompue : ' + e.message); await say('La lecture a été interrompue. Appuyez pour recommencer.'); return; }
+        $('text').textContent = choice ? choice + '\n\n' : '';
         liveError = '\nLive indisponible : ' + e.message;   // on continue avec Gemini normal
       }
     }
@@ -506,7 +519,7 @@ if (!$('model').value) $('model').value = 'gemini-3.6-flash';
 $('engine').value = store.get('engine', 'gemini-3.8-live');
 $('mode').value = store.get('mode', 'titres');
 $('rate').value = store.get('rate', '0.9');
-$('pause').value = store.get('pause', '2.5');
+$('pause').value = store.get('pause', '3.5');
 $('rate').oninput = $('pause').oninput = show; show();
 speechSynthesis.onvoiceschanged = pickVoice; pickVoice();
 </script>
