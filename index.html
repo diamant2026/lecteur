@@ -1,0 +1,514 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Lecteur">
+<title>Lecteur de journal</title>
+<style>
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; font: 18px/1.45 -apple-system, system-ui, sans-serif; background: #14181f; color: #f4f1ea; }
+  main { max-width: 640px; margin: 0 auto; padding: max(20px, env(safe-area-inset-top)) 18px 30px; }
+  h1 { font-size: 26px; margin: 0 0 16px; }
+  label { display: block; margin: 16px 0 6px; font-weight: 600; }
+  input, select, button { font: inherit; }
+  input[type=password], select { width: 100%; padding: 12px; border-radius: 10px; border: 1px solid #56606f; background: #fff; color: #111; }
+  input[type=range] { width: 100%; }
+  .small { padding: 10px 14px; border-radius: 10px; border: 1px solid #56606f; background: none; color: inherit; }
+  .primary { width: 100%; margin-top: 22px; padding: 16px; border: 0; border-radius: 12px; background: #f2b632; color: #14181f; font-weight: 700; }
+  #big { display: block; width: 100%; min-height: 34vh; border: 0; border-radius: 24px; background: #f2b632; color: #14181f; font-size: 34px; font-weight: 800; padding: 16px; touch-action: manipulation; }
+  #big.busy { background: #8f9aa9; }
+  #big.titles { background: #6fc08a; }
+  #big.reading { background: #e8755f; }
+  #video { width: 100%; max-height: 26vh; object-fit: contain; background: #000; border-radius: 14px; margin-top: 14px; }
+  #info { margin: 14px 0; white-space: pre-line; color: #c9d0da; }
+  #text { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+  .note { color: #c9d0da; font-size: 16px; }
+</style>
+</head>
+<body>
+<main>
+  <section id="setup">
+    <h1>Lecteur de journal</h1>
+    <label for="key">Clé Google</label>
+    <input id="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <p class="note">Elle reste sur cet iPhone et n'est envoyée qu'à Google.</p>
+    <label for="engine">Lecture de l'article</label>
+    <select id="engine">
+      <option value="gemini-3.8-live">Gemini Live (3.8)</option>
+      <option value="gemini-4-live">Gemini Live (4)</option>
+      <option value="texte">Gemini normal, voix de l'iPhone</option>
+    </select>
+    <label for="mode">À l'appui</label>
+    <select id="mode">
+      <option value="titres">Annoncer les titres, puis choisir</option>
+      <option value="premier">Lire tout de suite le premier article</option>
+    </select>
+    <label for="model">Modèle pour les titres et la lecture normale</label>
+    <select id="model">
+      <option value="gemini-3.6-flash">Équilibré (3.6 Flash)</option>
+      <option value="gemini-3.5-flash-lite">Le plus rapide (3.5 Flash-Lite)</option>
+      <option value="gemini-3.8-flash">Le plus soigné (3.8 Flash)</option>
+    </select>
+    <label for="rate">Vitesse de la voix de l'iPhone : <span id="rateVal"></span></label>
+    <input id="rate" type="range" min="0.6" max="1.2" step="0.05">
+    <label for="pause">Pause après chaque titre : <span id="pauseVal"></span> s</label>
+    <input id="pause" type="range" min="1" max="6" step="0.5">
+    <button id="start" class="primary">Démarrer</button>
+    <p id="setupMsg" role="alert"></p>
+  </section>
+
+  <section id="app" hidden>
+    <button id="big">Appuyer</button>
+    <video id="video" playsinline muted autoplay></video>
+    <div id="info" aria-live="off"></div>
+    <div id="text"></div>
+    <div class="row">
+      <button id="fileBtn" class="small">Essayer avec une photo</button>
+      <button id="settings" class="small">Réglages</button>
+    </div>
+    <input id="file" type="file" accept="image/*" hidden>
+  </section>
+</main>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const store = {
+  get(k, d) { try { return localStorage.getItem('lecteur.' + k) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('lecteur.' + k, v); } catch {} }
+};
+const FALLBACK = 'gemini-3.5-flash-lite';
+const FIRST_TOKEN_MS = 20000, STALL_MS = 15000;
+
+const P_TITLES = `Tu aides une personne qui voit mal à lire son journal. Regarde toute la page, colonne par colonne.
+Donne le titre de chaque article dont on peut lire au moins une partie du texte. N'en oublie aucun.
+Un intertitre à l'intérieur d'un article n'est pas un titre, sauf si la page ne contient qu'un seul article : dans ce cas, donne ses intertitres.
+Ignore les publicités, les noms de rubrique et les titres dont le texte n'est pas visible.
+Si la page contient du texte mais aucun titre, réponds : Texte de la page
+S'il n'y a aucun texte lisible, réponds : AUCUN
+Un titre par ligne, sans numéro, sans commentaire.`;
+const which = t => t ? `l'article « ${t} »` : 'le premier article';
+const pArticle = t => `Tu es la voix d'une personne qui voit mal. Sur cette photo, lis intégralement ${which(t)}, mot pour mot, du titre jusqu'à la dernière phrase, en respectant l'ordre des colonnes.
+Ne résume rien, ne reformule rien et n'ajoute aucun commentaire. Si un mot est illisible, signale-le.
+${t ? 'Le titre vient d\'être annoncé : commence juste après. ' : ''}Recolle les mots coupés en fin de ligne. Ne lis pas les légendes, les publicités ni les autres articles.
+Si le texte est coupé par le bord de la photo, termine par « La suite n'est pas visible. » Texte simple, sans mise en forme.`;
+const LIVE_SYSTEM = `Tu es la voix d'une personne qui voit mal. Tu lis à voix haute, en français, le texte des pages qu'elle te montre.
+Tu lis toujours mot pour mot et jusqu'à la dernière phrase, même si l'article est long. Tu ne résumes jamais, tu ne reformules pas, tu ne commentes pas, tu ne poses aucune question.
+Parle lentement et distinctement.`;
+
+let state = 'idle';      // idle | busy | titles | reading
+let run = 0;             // change à chaque annulation
+let ctl = null, stream = null, wake = null, voice = null;
+let picked = null, current = -1, currentSince = 0, lastPress = 0;
+
+const LABEL = { idle: 'Appuyer', busy: 'Patientez…', titles: 'Appuyer pour choisir', reading: 'Appuyer pour arrêter' };
+function setState(s) { state = s; const b = $('big'); b.className = s; b.textContent = LABEL[s]; }
+const info = t => { $('info').textContent = t; };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+/* ---------- Voix ---------- */
+function pickVoice() {
+  const v = speechSynthesis.getVoices().filter(x => /^fr[-_]FR/i.test(x.lang));
+  voice = v.find(x => /premium|enhanced|améliorée/i.test(x.name + x.voiceURI)) || v.find(x => /thomas|audrey/i.test(x.name)) || v[0] || null;
+}
+function say(text) {
+  return new Promise(resolve => {
+    if (!text.trim()) return resolve();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = 'fr-FR'; if (voice) u.voice = voice;
+    u.rate = +$('rate').value;
+    let done = false;
+    const end = () => { if (!done) { done = true; clearTimeout(guard); resolve(); } };
+    // iOS oublie parfois de signaler la fin d'une phrase
+    const guard = setTimeout(end, 4000 + text.length * 160 / u.rate);
+    u.onend = end; u.onerror = end;
+    say.keep = u;
+    speechSynthesis.speak(u);
+  });
+}
+function hush() { speechSynthesis.cancel(); }
+
+/* ---------- Caméra ---------- */
+async function openCamera() {
+  if (stream && stream.getVideoTracks()[0]?.readyState === 'live') return;
+  stream = await navigator.mediaDevices.getUserMedia({
+    audio: false,
+    video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } }
+  });
+  $('video').srcObject = stream;
+  await $('video').play().catch(() => {});
+}
+// Caméra éteinte entre deux lectures : pas de chauffe, pas d'image filmée en permanence
+function closeCamera() {
+  stream?.getTracks().forEach(t => t.stop());
+  stream = null; $('video').srcObject = null;
+}
+async function keepAwake() {
+  try { if (navigator.wakeLock) wake = await navigator.wakeLock.request('screen'); } catch {}
+}
+function toJpeg(src, w, h) {
+  const k = Math.min(1, 3400 / Math.max(w, h));
+  const c = document.createElement('canvas');
+  c.width = Math.round(w * k); c.height = Math.round(h * k);
+  c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
+  const data = c.toDataURL('image/jpeg', 0.82).split(',')[1];
+  return { data, label: `${c.width} × ${c.height}, ${Math.round(data.length * 0.75 / 1024)} Ko` };
+}
+async function capture() {
+  await openCamera();
+  const v = $('video');
+  for (let i = 0; i < 30 && !v.videoWidth; i++) await sleep(100);
+  if (!v.videoWidth) throw new Error('caméra');
+  await sleep(1200);                       // mise au point et lumière
+  return toJpeg(v, v.videoWidth, v.videoHeight);
+}
+async function fromFile(f) {
+  const url = URL.createObjectURL(f);
+  try {
+    const im = new Image(); im.src = url; await im.decode();
+    return toJpeg(im, im.naturalWidth, im.naturalHeight);
+  } finally { URL.revokeObjectURL(url); }
+}
+
+/* ---------- Gemini : réponse lue au fil de l'eau ---------- */
+async function ask(model, prompt, img, onText, signal) {
+  const c = new AbortController();
+  const stop = () => c.abort();
+  signal.addEventListener('abort', stop);
+  let timer = setTimeout(stop, FIRST_TOKEN_MS), got = '', reason = '';
+  try {
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`, {
+      method: 'POST', signal: c.signal,
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': $('key').value.trim() },
+      body: JSON.stringify({
+        contents: [{ parts: [{ inlineData: { mimeType: 'image/jpeg', data: img.data } }, { text: prompt }] }],
+        generationConfig: { thinkingConfig: { thinkingLevel: model === 'gemini-3.8-flash' ? 'low' : 'minimal' } }
+      })
+    });
+    if (!r.ok) {
+      let m = ''; try { m = (await r.json()).error?.message || ''; } catch {}
+      const e = new Error(`Google ${r.status} ${m}`); e.status = r.status; throw e;
+    }
+    const rd = r.body.getReader(), dec = new TextDecoder();
+    let buf = '';
+    const eat = line => {
+      if (!line.startsWith('data:')) return;
+      let j; try { j = JSON.parse(line.slice(5)); } catch { return; }
+      const cand = j.candidates?.[0];
+      if (j.promptFeedback?.blockReason) reason = j.promptFeedback.blockReason;
+      if (cand?.finishReason) reason = cand.finishReason;
+      for (const p of cand?.content?.parts || []) {
+        if (p.thought || !p.text) continue;
+        got += p.text; onText(p.text);
+      }
+    };
+    for (;;) {
+      const { done, value } = await rd.read();
+      clearTimeout(timer); timer = setTimeout(stop, STALL_MS);
+      buf += done ? dec.decode() + '\n' : dec.decode(value, { stream: true });
+      const lines = buf.split(/\r?\n/); buf = lines.pop();
+      lines.forEach(eat);
+      if (done) break;
+    }
+    if (!got.trim()) throw new Error('Réponse vide ' + reason);
+    return reason;
+  } catch (e) {
+    e.partial = !!got.trim();
+    throw e;
+  } finally { clearTimeout(timer); signal.removeEventListener('abort', stop); }
+}
+// Second essai automatique, seulement si rien n'a encore été reçu
+async function askRetry(prompt, img, onText, signal) {
+  const first = $('model').value;
+  const second = first === FALLBACK ? 'gemini-3.6-flash' : FALLBACK;
+  try { return await ask(first, prompt, img, onText, signal); }
+  catch (e) {
+    if (signal.aborted || e.partial || [401, 403].includes(e.status)) throw e;
+    return await ask(second, prompt, img, onText, signal);
+  }
+}
+
+/* ---------- Gemini Live : la voix arrive directement ---------- */
+let actx = null;
+function openAudio() {
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch {}  // parle même en mode silencieux
+  actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+  actx.resume().catch(() => {});
+}
+function pcmPlayer(gate) {
+  let at = 0, dead = false, left = 0, ended = null, chain = gate.then(() => actx.resume().catch(() => {}));
+  const live = new Set();
+  const check = () => { if (ended && !left) ended(); };
+  return {
+    push(b64) {
+      const bin = atob(b64), n = bin.length >> 1; if (!n) return;
+      const f = new Float32Array(n);
+      for (let i = 0; i < n; i++) { let v = bin.charCodeAt(2 * i) | bin.charCodeAt(2 * i + 1) << 8; f[i] = (v > 32767 ? v - 65536 : v) / 32768; }
+      left++;
+      chain = chain.then(() => {
+        if (dead) return;
+        const buf = actx.createBuffer(1, n, 24000); buf.copyToChannel(f, 0);
+        const src = actx.createBufferSource(); src.buffer = buf; src.connect(actx.destination);
+        at = Math.max(at, actx.currentTime + 0.08); src.start(at); at += buf.duration;
+        live.add(src); src.onended = () => { live.delete(src); left--; check(); };
+      });
+    },
+    drained() { return new Promise(res => { ended = res; check(); }); },
+    kill() { dead = true; live.forEach(x => { try { x.stop(); } catch {} }); live.clear(); left = 0; check(); }
+  };
+}
+// Réglages d'ouverture, du plus complet au plus simple : on passe au suivant si Google refuse
+const liveSetups = model => {
+  const base = { model: 'models/' + model, systemInstruction: { parts: [{ text: LIVE_SYSTEM }] }, outputAudioTranscription: {} };
+  return [
+    { ...base, contextWindowCompression: { slidingWindow: {} }, generationConfig: { responseModalities: ['AUDIO'], mediaResolution: 'MEDIA_RESOLUTION_HIGH' } },
+    { ...base, generationConfig: { responseModalities: ['AUDIO'] } },
+    { ...base, responseModalities: ['AUDIO'] }
+  ];
+};
+function liveOnce(setup, title, img, gate, on, signal) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket('wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=' + encodeURIComponent($('key').value.trim()));
+    ws.binaryType = 'arraybuffer';
+    const player = pcmPlayer(gate);
+    let ready = false, heard = false, over = false, timer = 0;
+    const close = () => { clearTimeout(timer); signal.removeEventListener('abort', abort); try { ws.close(); } catch {} };
+    const fail = m => { if (over) return; over = true; close(); const e = new Error(m); e.partial = heard; e.ready = ready;
+      if (heard) player.drained().then(() => reject(e)); else { player.kill(); reject(e); } };
+    const abort = () => { if (!over) { over = true; close(); reject(new Error('arrêt')); } player.kill(); };
+    signal.addEventListener('abort', abort);
+    const arm = ms => { clearTimeout(timer); timer = setTimeout(() => fail('Live ne répond plus'), ms); };
+    arm(10000);
+    ws.onopen = () => ws.send(JSON.stringify({ setup }));
+    ws.onclose = e => fail(`Live fermé ${e.code} ${e.reason}`);
+    ws.onmessage = async ev => {
+      let m; try { m = JSON.parse(typeof ev.data === 'string' ? ev.data : new TextDecoder().decode(ev.data)); } catch { return; }
+      if (over) return;
+      if (m.setupComplete) {
+        ready = true; arm(20000);
+        ws.send(JSON.stringify({ realtimeInput: { video: { data: img.data, mimeType: 'image/jpeg' } } }));
+        await sleep(400);                  // l'image doit arriver avant la demande
+        if (!over) ws.send(JSON.stringify({ realtimeInput: { text: pArticle(title) } }));
+        return;
+      }
+      const c = m.serverContent; if (!c) return;
+      arm(20000);
+      for (const p of c.modelTurn?.parts || []) if (p.inlineData?.data) {
+        if (!heard) { heard = true; on.first(); }
+        player.push(p.inlineData.data);
+      }
+      if (c.outputTranscription?.text) on.text(c.outputTranscription.text);
+      if (c.turnComplete) {
+        if (!heard) return fail('Live n\'a rien dit');
+        over = true; close();
+        await player.drained();
+        signal.aborted ? reject(new Error('arrêt')) : resolve();
+      }
+    };
+    const kill = () => player.kill(); signal.addEventListener('abort', kill);
+  });
+}
+async function liveRead(title, img, gate, on, signal) {
+  let last;
+  for (const setup of liveSetups($('engine').value)) {
+    try { return await liveOnce(setup, title, img, gate, on, signal); }
+    catch (e) {
+      last = e;
+      if (signal.aborted || e.partial || e.ready || /api key|quota|billing|permission/i.test(e.message)) throw e;
+    }
+  }
+  throw last;
+}
+
+/* ---------- Déroulement ---------- */
+// File alimentée par Gemini, vidée par la voix
+function queue() {
+  const items = []; let closed = false, wakeUp = null;
+  const ping = () => { if (wakeUp) { wakeUp(); wakeUp = null; } };
+  return {
+    push(x) { items.push(x); ping(); },
+    close() { closed = true; ping(); },
+    async next() {
+      while (!items.length && !closed) await new Promise(r => { wakeUp = r; });
+      return items.length ? items.shift() : null;
+    }
+  };
+}
+function cancel() { run++; ctl?.abort(); hush(); }
+
+async function session(getImage) {
+  const id = ++run, alive = () => id === run;
+  ctl = new AbortController();
+  const signal = ctl.signal;
+  setState('busy'); $('text').textContent = ''; info('');
+  try {
+    const img = await getImage();
+    if (!alive()) return;
+    const t0 = performance.now(), secs = () => ((performance.now() - t0) / 1000).toFixed(1);
+    const direct = $('mode').value === 'premier';
+    let first = '', choice = '';
+    if (!direct) {
+    const wait = say('Je cherche les titres.');
+
+    // 1. Titres
+    const titles = [], q = queue();
+    let buf = '', error = null;
+    const add = l => {
+      l = l.replace(/^[\s*#\-•]*(\d+\s*[.):]\s*)?/, '').trim();
+      if (!l || l === 'AUCUN') return;
+      if (!first) { first = secs(); info(`Photo : ${img.label}\nPremier titre reçu en ${first} s`); }
+      titles.push(l); q.push(l);
+      $('text').textContent = titles.map((t, i) => `${i + 1}. ${t}`).join('\n');
+    };
+    askRetry(P_TITLES, img, t => {
+      if (!alive()) return;
+      buf += t; const ls = buf.split('\n'); buf = ls.pop(); ls.forEach(add);
+    }, signal).then(() => { if (alive()) add(buf); }).catch(e => { error = e; }).finally(() => q.close());
+
+    let title = await q.next();
+    await wait;
+    if (!alive()) return;
+    if (title === null) {
+      if (error) throw error;
+      setState('idle');
+      await say('Je ne vois pas de texte. Rapprochez la page et appuyez de nouveau.');
+      return;
+    }
+    picked = null; current = -1; setState('titles');
+    let i = 0;
+    while (title !== null && picked === null) {
+      current = i++; currentSince = performance.now();
+      await say(title + '.');
+      if (!alive()) return;
+      for (let t = 0; t < +$('pause').value * 1000 && picked === null; t += 50) await sleep(50);
+      if (!alive()) return;
+      if (picked === null) title = await q.next();
+      if (!alive()) return;
+    }
+    if (picked === null) {
+      setState('idle');
+      await say(error ? 'Je n\'ai pas pu lire tous les titres. Appuyez de nouveau.' : 'D\'accord, à bientôt.');
+      return;
+    }
+
+    // 2. Article choisi, lu phrase par phrase dès réception
+    choice = titles[picked];
+    }
+    setState('reading'); $('text').textContent = choice ? choice + '\n\n' : '';
+    const t1 = performance.now(), sq = queue();
+    const times = name => {
+      const t = ((performance.now() - t1) / 1000).toFixed(1);
+      info(`Photo : ${img.label}\n${first ? `Premier titre reçu en ${first} s\n` : ''}Début de l'article reçu en ${t} s (${name})`);
+    };
+    const intro = say(choice ? 'Je lis : ' + choice + '.' : 'Je lis.');
+    let liveError = '';
+    if ($('engine').value !== 'texte') {
+      try {
+        await liveRead(choice, img, intro, {
+          first: () => { if (alive()) times($('engine').value); },
+          text: t => { if (alive()) $('text').textContent += t; }
+        }, signal);
+        if (alive()) await say('Fin de l\'article.');
+        return;
+      } catch (e) {
+        if (!alive()) return;
+        if (e.partial) { info($('info').textContent + '\nLecture interrompue : ' + e.message); await say('La lecture a été interrompue. Appuyez pour recommencer.'); return; }
+        liveError = '\nLive indisponible : ' + e.message;   // on continue avec Gemini normal
+      }
+    }
+    let sb = '', aerr = null, reason = '', t2 = '';
+    askRetry(pArticle(choice), img, t => {
+      if (!alive()) return;
+      if (!t2) { t2 = '1'; times('Gemini normal'); info($('info').textContent + liveError); }
+      $('text').textContent += t;
+      sb += t.replace(/\s*\n\s*/g, ' ');
+      let m;
+      while ((m = sb.match(/^.{25,}?[.!?…](?:\s*[»"])?(?=\s)/))) { sq.push(m[0]); sb = sb.slice(m[0].length); }
+    }, signal).then(r => { reason = r; if (alive() && sb.trim()) sq.push(sb); })
+      .catch(e => { aerr = e; if (alive() && sb.trim()) sq.push(sb); }).finally(() => sq.close());
+
+    await intro;
+    for (let s; alive() && (s = await sq.next()) !== null;) { if (!alive()) return; await say(s); }
+    if (!alive()) return;
+    if (aerr && !aerr.partial) throw aerr;
+    const cut = aerr || (reason && reason !== 'STOP');
+    if (cut) info($('info').textContent + `\nLecture interrompue : ${aerr ? aerr.message : reason}`);
+    await say(cut ? 'La lecture a été interrompue. Appuyez pour recommencer.' : 'Fin de l\'article.');
+  } catch (e) {
+    if (!alive()) return;
+    info('Erreur : ' + e.message);
+    await say([401, 403].includes(e.status) ? 'La clé Google est refusée.' : 'Je n\'ai pas réussi. Appuyez de nouveau.');
+  } finally { if (alive()) setState('idle'); }
+}
+
+function press() {
+  const now = performance.now();
+  if (now - lastPress < 500) return;       // double appui involontaire
+  lastPress = now;
+  if (state === 'idle') {
+    cancel();
+    session(async () => {
+      try { return (await Promise.all([capture(), say('Ne bougez plus.')]))[0]; }
+      finally { closeCamera(); }
+    });
+  } else if (state === 'titles') {
+    if (picked !== null) return;
+    // appui juste au début d'un titre : il visait sans doute le précédent
+    picked = (now - currentSince < 600 && current > 0) ? current - 1 : current;
+    hush();
+  } else if (state === 'reading') {
+    cancel(); setState('idle');
+    setTimeout(() => { if (state === 'idle') say('Lecture arrêtée.'); }, 150);
+  }
+}
+
+/* ---------- Commandes ---------- */
+$('big').addEventListener('click', press);
+addEventListener('keydown', e => {           // le Flic se présente comme un clavier
+  if ($('app').hidden || e.repeat || ['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) return;
+  e.preventDefault(); press();
+});
+$('fileBtn').addEventListener('click', () => $('file').click());
+$('file').addEventListener('change', () => {
+  const f = $('file').files[0]; $('file').value = '';
+  if (f) { cancel(); session(() => fromFile(f)); }
+});
+$('settings').addEventListener('click', () => { cancel(); setState('idle'); $('app').hidden = true; $('setup').hidden = false; });
+$('start').addEventListener('click', async () => {
+  if (!$('key').value.trim()) { $('setupMsg').textContent = 'Collez d\'abord votre clé Google.'; return; }
+  for (const k of ['key', 'engine', 'mode', 'model', 'rate', 'pause']) store.set(k, $(k).value.trim());
+  $('setupMsg').textContent = '';
+  pickVoice(); openAudio();
+  const hello = say('Prêt. Appuyez pour lire.');   // iOS exige ce premier son après un toucher
+  try { await openCamera(); }
+  catch (e) { hush(); $('setupMsg').textContent = 'Caméra refusée ou absente : autorisez-la dans les réglages de Safari. (' + e.name + ')'; return; }
+  closeCamera();                           // l'autorisation est acquise
+  keepAwake();
+  $('setup').hidden = true; $('app').hidden = false; $('big').blur(); setState('idle');
+  await hello;
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && !$('app').hidden) keepAwake();
+});
+
+const show = () => {
+  $('rateVal').textContent = Math.round($('rate').value * 100) + ' %';
+  $('pauseVal').textContent = String($('pause').value).replace('.', ',');
+};
+$('key').value = store.get('key', '');
+$('model').value = store.get('model', 'gemini-3.6-flash');
+if (!$('model').value) $('model').value = 'gemini-3.6-flash';
+$('engine').value = store.get('engine', 'gemini-3.8-live');
+$('mode').value = store.get('mode', 'titres');
+$('rate').value = store.get('rate', '0.9');
+$('pause').value = store.get('pause', '2.5');
+$('rate').oninput = $('pause').oninput = show; show();
+speechSynthesis.onvoiceschanged = pickVoice; pickVoice();
+</script>
+</body>
+</html>
