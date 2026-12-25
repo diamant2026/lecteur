@@ -39,9 +39,9 @@
     <p class="note">Elle reste sur cet iPhone et n'est envoyée qu'à Google.</p>
     <label for="engine">Lecture de l'article</label>
     <select id="engine">
-      <option value="gemini-3.8-live">Gemini Live (3.8)</option>
-      <option value="gemini-4-live">Gemini Live (4)</option>
-      <option value="texte">Gemini normal, voix de l'iPhone</option>
+      <option value="texte">Gemini normal, voix de l'iPhone (conseillé)</option>
+      <option value="gemini-3.8-live">Essai : Gemini Live (3.8)</option>
+      <option value="gemini-4-live">Essai : Gemini Live (4)</option>
     </select>
     <label for="mode">À l'appui</label>
     <select id="mode">
@@ -60,7 +60,7 @@
     <input id="pause" type="range" min="1" max="6" step="0.5">
     <button id="start" class="primary">Démarrer</button>
     <p id="setupMsg" role="alert"></p>
-    <p class="note">Version 2</p>
+    <p class="note">Version 4</p>
   </section>
 
   <section id="app" hidden>
@@ -90,11 +90,15 @@ const P_TITLES = `Tu aides une personne qui voit mal à lire son journal. Regard
 Donne le titre de chaque article dont on peut lire au moins une partie du texte. N'en oublie aucun.
 Un intertitre à l'intérieur d'un article n'est pas un titre, sauf si la page ne contient qu'un seul article : dans ce cas, donne ses intertitres.
 Ignore les publicités, les noms de rubrique et les titres dont le texte n'est pas visible.
-Si la page contient du texte mais aucun titre, réponds : Texte de la page
+Si la page contient du texte mais aucun titre (roman, lettre, note, suite d'un article), réponds seulement : Texte de la page
 S'il n'y a aucun texte lisible, réponds : AUCUN
 Un titre par ligne, sans numéro, sans commentaire.`;
 const which = t => t ? `l'article « ${t} »` : 'le premier article';
-const pArticle = t => `Tu es la voix d'une personne qui voit mal. Sur cette photo, lis intégralement ${which(t)}, mot pour mot, du titre jusqu'à la dernière phrase, en respectant l'ordre des colonnes.
+const noTitle = t => /^texte de la page\.?$/i.test(t || '');
+const pArticle = t => noTitle(t) ? `Tu es la voix d'une personne qui voit mal. Sur cette photo, lis intégralement tout le texte de la page, mot pour mot, de la première à la dernière ligne visible, en respectant l'ordre des colonnes.
+Si deux pages sont visibles, lis d'abord celle de gauche, puis celle de droite. Ne lis pas les numéros de page.
+Ne résume rien, ne reformule rien et n'ajoute aucun commentaire. Recolle les mots coupés en fin de ligne. Si un mot est illisible, signale-le.
+Si le texte est coupé par le bord de la photo, termine par « La suite n'est pas visible. » Texte simple, sans mise en forme.` : `Tu es la voix d'une personne qui voit mal. Sur cette photo, lis intégralement ${which(t)}, mot pour mot, du titre jusqu'à la dernière phrase, en respectant l'ordre des colonnes.
 Ne résume rien, ne reformule rien et n'ajoute aucun commentaire. Si un mot est illisible, signale-le.
 ${t ? 'Le titre vient d\'être annoncé : commence juste après. ' : ''}Recolle les mots coupés en fin de ligne. Ne lis pas les légendes, les publicités ni les autres articles.
 Si le texte est coupé par le bord de la photo, termine par « La suite n'est pas visible. » Texte simple, sans mise en forme.`;
@@ -278,7 +282,7 @@ function liveOnce(setup, title, img, gate, on, signal) {
     ws.binaryType = 'arraybuffer';
     // On vérifie les premiers mots avant de laisser parler Live
     let release, start = ''; const checked = new Promise(res => { release = res; });
-    const blind = () => /\b(ne (vois|peux|parviens)|n'ai pas (reçu|accès)|n'avez pas (fourni|envoyé|joint)|(fournir|envoyer|partager|montrer)[^.]{0,30}(photo|image|article))/i.test(start.replace(/’/g, "'"));
+    const blind = () => /\b(veuillez|pouvez-vous|pourriez-vous|(suis|serai) prête? à|commencer la lecture|(fournir|fournissez|envoyez|transmettre|partagez|montrez)|ne (vois|peux|parviens)|n'ai pas (reçu|accès)|n'avez pas (fourni|envoyé|joint)|(fournir|envoyer|partager|montrer)[^.]{0,30}(photo|image|article))/i.test(start.replace(/’/g, "'"));
     const player = pcmPlayer(Promise.all([gate, checked]));
     let ready = false, heard = false, over = false, timer = 0;
     const close = () => { clearTimeout(timer); signal.removeEventListener('abort', abort); try { ws.close(); } catch {} };
@@ -391,7 +395,8 @@ async function session(getImage) {
       await say('Je ne vois pas de texte. Rapprochez la page et appuyez de nouveau.');
       return;
     }
-    picked = null; current = -1; setState('titles');
+    picked = noTitle(title) ? 0 : null;      // page sans titre : rien à choisir, on lit directement
+    current = -1; if (picked === null) setState('titles');
     let i = 0;
     while (title !== null && picked === null) {
       current = i++; currentSince = performance.now();
@@ -417,7 +422,7 @@ async function session(getImage) {
       const t = ((performance.now() - t1) / 1000).toFixed(1);
       info(`Photo : ${img.label}\n${first ? `Premier titre reçu en ${first} s\n` : ''}Début de l'article reçu en ${t} s (${name})`);
     };
-    const intro = say(choice ? 'Je lis : ' + choice + '.' : 'Je lis.');
+    const intro = say(noTitle(choice) ? 'Cette page n\'a pas de titre. Je lis le texte.' : choice ? 'Je lis : ' + choice + '.' : 'Je lis.');
     let liveError = '';
     if ($('engine').value !== 'texte') {
       try {
@@ -494,7 +499,8 @@ $('file').addEventListener('change', () => {
 $('settings').addEventListener('click', () => { cancel(); setState('idle'); $('app').hidden = true; $('setup').hidden = false; });
 $('start').addEventListener('click', async () => {
   if (!$('key').value.trim()) { $('setupMsg').textContent = 'Collez d\'abord votre clé Google.'; return; }
-  for (const k of ['key', 'engine', 'mode', 'model', 'rate', 'pause']) store.set(k, $(k).value.trim());
+  for (const k of ['key', 'mode', 'model', 'rate', 'pause']) store.set(k, $(k).value.trim());
+  store.set('moteur3', $('engine').value);
   $('setupMsg').textContent = '';
   pickVoice(); openAudio();
   const hello = say('Prêt. Appuyez pour lire.');   // iOS exige ce premier son après un toucher
@@ -516,7 +522,7 @@ const show = () => {
 $('key').value = store.get('key', '');
 $('model').value = store.get('model', 'gemini-3.6-flash');
 if (!$('model').value) $('model').value = 'gemini-3.6-flash';
-$('engine').value = store.get('engine', 'gemini-3.8-live');
+$('engine').value = store.get('moteur3', 'texte');
 $('mode').value = store.get('mode', 'titres');
 $('rate').value = store.get('rate', '0.9');
 $('pause').value = store.get('pause', '3.5');
