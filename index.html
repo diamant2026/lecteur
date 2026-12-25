@@ -7,6 +7,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Lecteur">
 <title>Lecteur de journal</title>
+<link rel="preconnect" href="https://generativelanguage.googleapis.com" crossorigin>
 <style>
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
@@ -60,7 +61,7 @@
     <input id="pause" type="range" min="1" max="6" step="0.5">
     <button id="start" class="primary">Démarrer</button>
     <p id="setupMsg" role="alert"></p>
-    <p class="note">Version 4</p>
+    <p class="note">Version 6</p>
   </section>
 
   <section id="app" hidden>
@@ -94,8 +95,11 @@ Si la page contient du texte mais aucun titre (roman, lettre, note, suite d'un a
 S'il n'y a aucun texte lisible, réponds : AUCUN
 Un titre par ligne, sans numéro, sans commentaire.`;
 const which = t => t ? `l'article « ${t} »` : 'le premier article';
-const noTitle = t => /^texte de la page\.?$/i.test(t || '');
-const pArticle = t => noTitle(t) ? `Tu es la voix d'une personne qui voit mal. Sur cette photo, lis intégralement tout le texte de la page, mot pour mot, de la première à la dernière ligne visible, en respectant l'ordre des colonnes.
+const WHOLE = 'Toute la page';
+// Gemini peut répondre « Texte de la page » avec une variante, ou recopier une phrase entière : ce n'est pas un titre
+const noTitle = t => !!t && (/texte de (la|cette) page|(aucun|pas de|sans) titre/i.test(t) || t.length > 180);
+const wholePage = t => t === WHOLE || noTitle(t);
+const pArticle = t => wholePage(t) ? `Tu es la voix d'une personne qui voit mal. Sur cette photo, lis intégralement tout le texte de la page, mot pour mot, de la première à la dernière ligne visible, en respectant l'ordre des colonnes.
 Si deux pages sont visibles, lis d'abord celle de gauche, puis celle de droite. Ne lis pas les numéros de page.
 Ne résume rien, ne reformule rien et n'ajoute aucun commentaire. Recolle les mots coupés en fin de ligne. Si un mot est illisible, signale-le.
 Si le texte est coupé par le bord de la photo, termine par « La suite n'est pas visible. » Texte simple, sans mise en forme.` : `Tu es la voix d'une personne qui voit mal. Sur cette photo, lis intégralement ${which(t)}, mot pour mot, du titre jusqu'à la dernière phrase, en respectant l'ordre des colonnes.
@@ -156,13 +160,17 @@ function closeCamera() {
 async function keepAwake() {
   try { if (navigator.wakeLock) wake = await navigator.wakeLock.request('screen'); } catch {}
 }
-function toJpeg(src, w, h) {
-  const k = Math.min(1, 3400 / Math.max(w, h));
+function shrink(src, w, h, max, q) {
+  const k = Math.min(1, max / Math.max(w, h));
   const c = document.createElement('canvas');
   c.width = Math.round(w * k); c.height = Math.round(h * k);
   c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
-  const data = c.toDataURL('image/jpeg', 0.82).split(',')[1];
-  return { data, label: `${c.width} × ${c.height}, ${Math.round(data.length * 0.75 / 1024)} Ko` };
+  return { data: c.toDataURL('image/jpeg', q).split(',')[1], size: `${c.width} × ${c.height}` };
+}
+function toJpeg(src, w, h) {
+  const full = shrink(src, w, h, 3400, 0.82);
+  return { data: full.data, small: { data: shrink(src, w, h, 1600, 0.7).data },
+    label: `${full.size}, ${Math.round(full.data.length * 0.75 / 1024)} Ko` };
 }
 async function capture() {
   await openCamera();
@@ -361,30 +369,38 @@ async function session(getImage) {
   const id = ++run, alive = () => id === run;
   ctl = new AbortController();
   const signal = ctl.signal;
+  const tp = performance.now();
   setState('busy'); $('text').textContent = ''; info('');
   try {
     const img = await getImage();
     if (!alive()) return;
+    const shot = ((performance.now() - tp) / 1000).toFixed(1);
+    img.label += `, prise en ${shot} s`;
     const t0 = performance.now(), secs = () => ((performance.now() - t0) / 1000).toFixed(1);
     const direct = $('mode').value === 'premier';
-    let first = '', choice = '';
+    let first = '', choice = '', auto = false;
     if (!direct) {
-    const wait = say('Je cherche les titres. Appuyez quand un titre vous intéresse.');
+    const wait = say('Je regarde.');
 
     // 1. Titres
     const titles = [], q = queue();
-    let buf = '', error = null;
+    let buf = '', error = null, listed = false, alone = false;
     const add = l => {
-      l = l.replace(/^[\s*#\-•]*(\d+\s*[.):]\s*)?/, '').trim();
-      if (!l || l === 'AUCUN') return;
+      l = l.replace(/^[\s*#\-•]*(\d+\s*[.):]\s*)?/, '').replace(/[*_]+/g, '').trim();
+      if (!l || /^aucun\.?$/i.test(l) || (titles.length && noTitle(l))) return;
       if (!first) { first = secs(); info(`Photo : ${img.label}\nPremier titre reçu en ${first} s`); }
       titles.push(l); q.push(l);
       $('text').textContent = titles.map((t, i) => `${i + 1}. ${t}`).join('\n');
     };
-    askRetry(P_TITLES, img, t => {
+    askRetry(P_TITLES, img.small, t => {
       if (!alive()) return;
       buf += t; const ls = buf.split('\n'); buf = ls.pop(); ls.forEach(add);
-    }, signal).then(() => { if (alive()) add(buf); }).catch(e => { error = e; }).finally(() => q.close());
+    }, signal).then(() => {
+      if (!alive()) return;
+      add(buf);
+      // dernier choix de la liste, utile si les titres sont mal repérés
+      if (titles.length > 1) { titles.push(WHOLE); q.push(WHOLE); }
+    }).catch(e => { error = e; }).finally(() => { listed = true; q.close(); });
 
     let title = await q.next();
     await wait;
@@ -402,10 +418,12 @@ async function session(getImage) {
       current = i++; currentSince = performance.now();
       await say(title + '.');
       if (!alive()) return;
-      for (let t = 0; t < +$('pause').value * 1000 && picked === null; t += 50) await sleep(50);
+      const single = () => listed && titles.length === 1;   // un seul titre : rien à choisir
+      for (let t = 0; t < +$('pause').value * 1000 && picked === null && !single(); t += 50) await sleep(50);
       if (!alive()) return;
       if (picked === null) title = await q.next();
       if (!alive()) return;
+      if (picked === null && title === null && titles.length === 1) { picked = 0; alone = true; }
     }
     if (picked === null) {
       setState('idle');
@@ -414,7 +432,7 @@ async function session(getImage) {
     }
 
     // 2. Article choisi, lu phrase par phrase dès réception
-    choice = titles[picked];
+    choice = titles[picked]; auto = alone;
     }
     setState('reading'); $('text').textContent = choice ? choice + '\n\n' : '';
     const t1 = performance.now(), sq = queue();
@@ -422,7 +440,7 @@ async function session(getImage) {
       const t = ((performance.now() - t1) / 1000).toFixed(1);
       info(`Photo : ${img.label}\n${first ? `Premier titre reçu en ${first} s\n` : ''}Début de l'article reçu en ${t} s (${name})`);
     };
-    const intro = say(noTitle(choice) ? 'Cette page n\'a pas de titre. Je lis le texte.' : choice ? 'Je lis : ' + choice + '.' : 'Je lis.');
+    const intro = say(auto ? 'Je lis.' : choice === WHOLE ? 'Je lis toute la page.' : noTitle(choice) ? 'Cette page n\'a pas de titre. Je lis le texte.' : choice ? 'Je lis : ' + choice + '.' : 'Je lis.');
     let liveError = '';
     if ($('engine').value !== 'texte') {
       try {
@@ -503,7 +521,7 @@ $('start').addEventListener('click', async () => {
   store.set('moteur3', $('engine').value);
   $('setupMsg').textContent = '';
   pickVoice(); openAudio();
-  const hello = say('Prêt. Appuyez pour lire.');   // iOS exige ce premier son après un toucher
+  const hello = say('Prêt. Appuyez pour lire. Ensuite, appuyez après le titre qui vous intéresse.');   // iOS exige ce premier son après un toucher
   try { await openCamera(); }
   catch (e) { hush(); $('setupMsg').textContent = 'Caméra refusée ou absente : autorisez-la dans les réglages de Safari. (' + e.name + ')'; return; }
   closeCamera();                           // l'autorisation est acquise
