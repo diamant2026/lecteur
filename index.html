@@ -61,7 +61,7 @@
     <input id="pause" type="range" min="1" max="6" step="0.5">
     <button id="start" class="primary">Démarrer</button>
     <p id="setupMsg" role="alert"></p>
-    <p class="note">Version 7</p>
+    <p class="note">Version 8</p>
   </section>
 
   <section id="app" hidden>
@@ -91,24 +91,83 @@ const FIRST_TOKEN_MS = 20000, STALL_MS = 15000;
 const P_TITLES = `Tu aides une personne qui voit mal à lire son journal. Regarde toute la page, colonne par colonne.
 Donne le titre de chaque article dont on peut lire au moins une partie du texte. N'en oublie aucun.
 Un intertitre à l'intérieur d'un article n'est pas un titre, sauf si la page ne contient qu'un seul article : dans ce cas, donne ses intertitres.
-Ignore les publicités, les noms de rubrique et les titres dont le texte n'est pas visible.
+Ignore les publicités, les noms de rubrique, tout ce qui est écrit à l'intérieur d'un croquis, d'un schéma ou d'un graphique, et les titres dont le texte n'est pas visible.
 Si la page commence par un texte sans titre, placé avant le premier titre, commence la liste par la ligne : Début de la page
 Si la page contient du texte mais aucun titre (roman, lettre, note, suite d'un article), réponds seulement : Texte de la page
-S'il n'y a aucun texte lisible, réponds : AUCUN
+S'il n'y a ni texte lisible ni croquis, réponds : AUCUN
 Un titre par ligne, sans numéro, sans commentaire.`;
 const which = t => t ? `l'article « ${t} »` : 'le premier article';
 const WHOLE = 'Toute la page';
 // Gemini peut répondre « Texte de la page » avec une variante, ou recopier une phrase entière : ce n'est pas un titre
 const noTitle = t => !!t && (/texte de (la|cette) page|(aucun|pas de|sans) titre/i.test(t) || t.length > 180);
 const wholePage = t => t === WHOLE || noTitle(t);
-const pArticle = t => /^début de la page\.?$/i.test(t || '') ? `Tu es la voix d'une personne qui voit mal. Sur cette photo, lis le texte sans titre placé au début de la page, mot pour mot, de sa première ligne jusqu'au premier titre exclu, en respectant l'ordre des colonnes.
-Ne résume rien, ne reformule rien et n'ajoute aucun commentaire. Recolle les mots coupés en fin de ligne. Si un mot est illisible, signale-le. Ne lis pas les légendes, les publicités ni la page voisine. Texte simple, sans mise en forme.` : wholePage(t) ? `Tu es la voix d'une personne qui voit mal. Sur cette photo, lis intégralement tout le texte de la page, mot pour mot, de la première à la dernière ligne visible, en respectant l'ordre des colonnes.
-Si deux pages sont visibles, lis d'abord celle de gauche, puis celle de droite. Ne lis pas les numéros de page.
-Ne résume rien, ne reformule rien et n'ajoute aucun commentaire. Recolle les mots coupés en fin de ligne. Si un mot est illisible, signale-le.
-Si le texte est coupé par le bord de la photo, termine par « La suite n'est pas visible. » Texte simple, sans mise en forme.` : `Tu es la voix d'une personne qui voit mal. Sur cette photo, lis intégralement ${which(t)}, mot pour mot, du titre jusqu'à la dernière phrase, en respectant l'ordre des colonnes.
-Ne résume rien, ne reformule rien et n'ajoute aucun commentaire. Si un mot est illisible, signale-le.
-${t ? 'Le titre vient d\'être annoncé : commence juste après. ' : ''}Recolle les mots coupés en fin de ligne. Ne lis pas les légendes, les publicités ni les autres articles.
-Si le texte est coupé par le bord de la photo, termine par « La suite n'est pas visible. » Texte simple, sans mise en forme.`;
+const SKETCH = 'un croquis, un schéma, un dessin légendé, un plan, une carte, une infographie ou un graphique';
+// Repères lus par la page (jamais prononcés tels quels) : ils servent à annoncer les titres et les croquis
+const marks = whole => `
+Repères à placer, chacun au début d'une nouvelle ligne :
+${whole ? "[TITRE] suivi du titre d'un article, seul sur sa ligne\n" : ''}[INTERTITRE] suivi d'un intertitre, seul sur sa ligne
+[CROQUIS] suivi seulement du nombre de croquis, en chiffres
+[DESCRIPTION] suivi de l'explication d'un croquis
+Croquis : on appelle croquis ${SKETCH}. Une simple photographie n'en est pas un.
+Ne lis jamais les mots, légendes, flèches ou chiffres écrits dans un croquis, et ne l'explique pas au milieu du texte.
+Lis d'abord tout le texte. Ensuite seulement, s'il y a des croquis ${whole ? 'sur la page' : 'qui illustrent le texte lu'}, écris la ligne [CROQUIS], puis une ligne [DESCRIPTION] par croquis.
+Chaque explication s'adresse à quelqu'un qui ne voit pas le croquis : dis d'abord en une phrase quel est son sujet, puis décris simplement ce qu'il montre, puis termine par « En résumé, » et l'idée à retenir. Quatre à six phrases courtes, sans énumérer toutes les étiquettes, et sans rien inventer : si un point n'est pas lisible, dis-le.
+S'il n'y a aucun croquis, n'écris ni [CROQUIS] ni [DESCRIPTION].`;
+// le mode Live parle directement : il ne doit pas recevoir de repères
+const liveMarks = `
+Avant de lire un titre ou un intertitre, dis d'abord « Titre ». Ne lis pas les mots écrits dans un croquis ou un schéma : après le texte, dis combien il y a de croquis, puis décris et résume chacun en quelques phrases.`;
+const pArticle = (t, live) => {
+  const top = /^début de la page\.?$/i.test(t || ''), whole = wholePage(t);
+  const what = top ? 'lis le texte sans titre placé au début de la page, mot pour mot, de sa première ligne jusqu\'au premier titre exclu'
+    : whole ? 'lis intégralement tout le texte de la page, mot pour mot, de la première à la dernière ligne visible'
+    : `lis intégralement ${which(t)}, mot pour mot, du titre jusqu'à la dernière phrase`;
+  return `Tu es la voix d'une personne qui voit mal. Sur cette photo, ${what}, en respectant l'ordre des colonnes.
+${whole ? 'Si deux pages sont visibles, lis d\'abord celle de gauche, puis celle de droite. Ne lis pas les numéros de page.\n' : ''}Pour le texte : ne résume rien, ne reformule rien et n'ajoute aucun commentaire. Recolle les mots coupés en fin de ligne. Si un mot est illisible, signale-le.
+${!whole && !top && t ? 'Le titre vient d\'être annoncé : commence juste après. ' : ''}${whole ? '' : 'Ne lis pas les légendes, les publicités, les autres articles ni la page voisine.\n'}Si le texte est coupé par le bord de la photo, termine le texte par « La suite n'est pas visible. » Texte simple, sans mise en forme.${live ? liveMarks : marks(whole)}`;
+};
+// Transforme le texte reçu en phrases à dire, en annonçant titres et croquis
+const MARK = /^[\s*#>]*\[\s*(TITRE|INTERTITRE|CROQUIS|DESCRIPTION)\s*\][\s*:]*/i;
+function reader(push) {
+  let sb = '', line = '', begun = false, kind = '', sketches = 0, total = 0;
+  const flush = () => { if (sb.trim()) push(sb.trim()); sb = ''; };
+  const flow = t => {
+    sb += t; let m;
+    while ((m = sb.match(/^.{25,}?[.!?…](?:\s*[»"])?(?=\s)/))) { push(m[0].trim()); sb = sb.slice(m[0].length); }
+  };
+  const clean = t => t.replace(/[*#_]+/g, '').trim();
+  const heading = t => { t = clean(t).replace(/\s*[.:]$/, ''); if (t) { push((kind === 'TITRE' ? 'Titre : ' : 'Sous-titre : ') + t + (/[?!…]$/.test(t) ? '' : '.')); kind = ''; } };
+  const count = t => {
+    const n = parseInt(t.match(/\d+/)?.[0] || '0', 10); if (!clean(t)) return;
+    total = n; kind = '';
+    if (n) push(n === 1 ? 'Il y a un croquis. Voici ce qu\'il montre.' : `Il y a ${n} croquis. Voici ce qu'ils montrent.`);
+  };
+  const start = () => {                       // début de ligne : repère ou texte ordinaire ?
+    const m = line.match(MARK);
+    if (m) {
+      flush(); kind = m[1].toUpperCase(); line = line.slice(m[0].length);
+      if (kind === 'DESCRIPTION') { sketches++; push(total === 1 ? 'Croquis.' : `Croquis numéro ${sketches}.`); kind = ''; }
+    }
+    begun = true;
+  };
+  const body = end => {
+    if (kind) { if (end) { (kind === 'CROQUIS' ? count : heading)(line); line = ''; } return; }
+    flow(line); line = ''; if (end) flow(' ');
+  };
+  return {
+    add(t) {
+      for (const part of t.split(/(\n)/)) {
+        if (part === '\n') { if (!begun) start(); body(true); begun = false; line = ''; continue; }
+        line += part;
+        // une ligne qui commence par « [ » attend son « ] » avant d'être dite
+        if (!begun && line.trim() && !(/^[\s*#>]*(\[[^\]]*)?$/.test(line) && line.length < 40)) start();
+        if (begun) body(false);
+      }
+    },
+    end() { if (!begun) start(); body(true); flush(); }
+  };
+}
+const shown = t => t.replace(/^[\s*#>]*\[\s*TITRE\s*\][\s*:]*/gim, '\nTITRE : ').replace(/^[\s*#>]*\[\s*INTERTITRE\s*\][\s*:]*/gim, '\nSous-titre : ')
+  .replace(/^[\s*#>]*\[\s*CROQUIS\s*\][\s*:]*/gim, '\nNombre de croquis : ').replace(/^[\s*#>]*\[\s*DESCRIPTION\s*\][\s*:]*/gim, '\nCroquis : ');
 const LIVE_SYSTEM = `Tu es la voix d'une personne qui voit mal. Tu lis à voix haute, en français, le texte des pages qu'elle te montre.
 Tu lis toujours mot pour mot et jusqu'à la dernière phrase, même si l'article est long. Tu ne résumes jamais, tu ne reformules pas, tu ne commentes pas, tu ne poses aucune question.
 Parle lentement et distinctement.`;
@@ -116,7 +175,7 @@ Parle lentement et distinctement.`;
 let state = 'idle';      // idle | busy | titles | reading
 let run = 0;             // change à chaque annulation
 let ctl = null, stream = null, wake = null, voice = null;
-let picked = null, current = -1, currentSince = 0, lastPress = 0;
+let picked = null, current = -1, previous = -1, currentSince = 0, lastPress = 0;
 
 const LABEL = { idle: 'Appuyer', busy: 'Patientez…', titles: 'Appuyer pour choisir', reading: 'Appuyer pour arrêter' };
 function setState(s) { state = s; const b = $('big'); b.className = s; b.textContent = LABEL[s]; }
@@ -339,7 +398,7 @@ function liveOnce(setup, title, img, gate, on, signal) {
         ready = true; arm(20000);
         // photo et consigne dans un même message : envoyée comme image vidéo, la photo n'est pas vue avec une demande écrite
         ws.send(JSON.stringify({ clientContent: { turnComplete: true, turns: [{ role: 'user', parts: [
-          { inlineData: { mimeType: 'image/jpeg', data: img.data } }, { text: pArticle(title) }] }] } }));
+          { inlineData: { mimeType: 'image/jpeg', data: img.data } }, { text: pArticle(title, true) }] }] } }));
         return;
       }
       const c = m.serverContent; if (!c) return;
@@ -410,12 +469,13 @@ async function session(getImage) {
     const t0 = performance.now(), secs = () => ((performance.now() - t0) / 1000).toFixed(1);
     const direct = $('mode').value === 'premier';
     let first = '', choice = '', auto = false;
-    const ready = [], text = $('engine').value === 'texte';
+    const ready = [], heard = new Set(), text = $('engine').value === 'texte';
+    const titles = []; let listing = null;
     if (!direct) {
     const wait = say('Je regarde.');
 
     // 1. Titres
-    const titles = [], q = queue();
+    const q = queue();
     let buf = '', error = null, listed = false, alone = false, titleModel = '';
     const add = l => {
       l = l.replace(/^[\s*#\-•]*(\d+\s*[.):]\s*)?/, '').replace(/[*_]+/g, '').trim();
@@ -424,7 +484,7 @@ async function session(getImage) {
       titles.push(l); q.push(l);
       $('text').textContent = titles.map((t, i) => `${i + 1}. ${t}`).join('\n');
     };
-    askRetry(P_TITLES, img.small, t => {
+    listing = askRetry(P_TITLES, img.small, t => {
       if (!alive()) return;
       buf += t; const ls = buf.split('\n'); buf = ls.pop(); ls.forEach(add);
     }, signal, m => { titleModel = m; }).then(() => {
@@ -444,10 +504,10 @@ async function session(getImage) {
       return;
     }
     picked = noTitle(title) ? 0 : null;      // page sans titre : rien à choisir, on lit directement
-    current = -1; if (picked === null) setState('titles');
+    current = previous = -1; if (picked === null) setState('titles');
     let i = 0;
     while (title !== null && picked === null) {
-      current = i++; currentSince = performance.now();
+      previous = current; current = i++; currentSince = performance.now();
       if (text) ready[current] = startArticle(title, img, signal);
       await say(title + '.');
       if (!alive()) return;
@@ -466,8 +526,34 @@ async function session(getImage) {
 
     // 2. Article choisi, lu phrase par phrase dès réception
     choice = titles[picked]; auto = alone;
-    ready.forEach((x, k) => { if (k !== picked) x.abort(); });
     }
+
+    // Fin d'un article : redit les titres pas encore lus et attend un choix. Vrai si un titre est choisi.
+    const another = async () => {
+      if (direct || wholePage(choice) || auto) { await say(direct ? 'Fin de l\'article.' : 'Fin de la page.'); return false; }
+      heard.add(picked);
+      setState('busy');                        // un appui trop tôt ne coupe pas le rappel
+      await Promise.all([listing, say('Fin de l\'article.')]);
+      if (!alive()) return false;
+      const left = titles.map((_, k) => k).filter(k => !heard.has(k) && titles[k] !== WHOLE);
+      if (!left.length) { await say('Vous avez écouté tous les articles de la page.'); return false; }
+      $('text').textContent = 'Titres restants\n\n' + left.map(k => titles[k]).join('\n');
+      await say(left.length === 1 ? 'Il reste un titre.' : `Il reste ${left.length} titres.`);
+      if (!alive()) return false;
+      picked = null; current = previous = -1;
+      for (const k of left) {
+        previous = current; current = k; currentSince = performance.now(); setState('titles');
+        if (text && (!ready[k] || ready[k].error)) ready[k] = startArticle(titles[k], img, signal);
+        await say(titles[k] + '.');
+        for (let t = 0; t < +$('pause').value * 1000 && picked === null && alive(); t += 50) await sleep(50);
+        if (!alive()) return false;
+        if (picked !== null) { choice = titles[picked]; return true; }
+      }
+      setState('idle'); await say('D\'accord, à bientôt.');
+      return false;
+    };
+
+    for (;;) {      // un article, puis le rappel des titres restants
     setState('reading'); $('text').textContent = choice ? choice + '\n\n' : '';
     const t1 = performance.now(), sq = queue();
     const times = name => {
@@ -482,8 +568,9 @@ async function session(getImage) {
           first: () => { if (alive()) times($('engine').value); },
           text: t => { if (alive()) $('text').textContent += t; }
         }, signal);
-        if (alive()) await say('Fin de l\'article.');
-        return;
+        if (!alive()) return;
+        if (!await another()) return;
+        continue;
       } catch (e) {
         if (!alive()) return;
         if (e.partial) { info($('info').textContent + '\nLecture interrompue : ' + e.message); await say('La lecture a été interrompue. Appuyez pour recommencer.'); return; }
@@ -491,27 +578,28 @@ async function session(getImage) {
         liveError = '\nLive indisponible : ' + e.message;   // on continue avec Gemini normal
       }
     }
-    let sb = '', aerr = null, reason = '', t2 = '';
+    let raw = '', aerr = null, reason = '', t2 = '';
+    const rd = reader(x => sq.push(x));
     let art = ready[picked];
     if (!art || (art.error && !art.chunks.length)) art = startArticle(choice, img, signal);
     art.listen(t => {
       if (!alive()) return;
       if (!t2) { t2 = '1'; times(art.model); info($('info').textContent + liveError); }
-      $('text').textContent += t;
-      sb += t.replace(/\s*\n\s*/g, ' ');
-      let m;
-      while ((m = sb.match(/^.{25,}?[.!?…](?:\s*[»"])?(?=\s)/))) { sq.push(m[0]); sb = sb.slice(m[0].length); }
+      raw += t; $('text').textContent = (choice ? choice + '\n\n' : '') + shown(raw).trim();
+      rd.add(t);
     });
-    art.done.then(r => { reason = r; if (alive() && sb.trim()) sq.push(sb); })
-      .catch(e => { aerr = e; if (alive() && sb.trim()) sq.push(sb); }).finally(() => sq.close());
+    art.done.then(r => { reason = r; if (alive()) rd.end(); })
+      .catch(e => { aerr = e; if (alive()) rd.end(); }).finally(() => sq.close());
 
     await intro;
-    for (let s; alive() && (s = await sq.next()) !== null;) { if (!alive()) return; await say(s); }
+    for (let s; alive() && (s = await sq.next()) !== null;) { if (/^(Titre|Sous-titre|Croquis)\b/.test(s)) await sleep(400); if (!alive()) return; await say(s); }
     if (!alive()) return;
     if (aerr && !aerr.partial) throw aerr;
     const cut = aerr || (reason && reason !== 'STOP');
     if (cut) info($('info').textContent + `\nLecture interrompue : ${aerr ? aerr.message : reason}`);
-    await say(cut ? 'La lecture a été interrompue. Appuyez pour recommencer.' : 'Fin de l\'article.');
+    if (cut) { await say('La lecture a été interrompue. Appuyez pour recommencer.'); return; }
+    if (!await another()) return;
+    }
   } catch (e) {
     if (!alive()) return;
     info('Erreur : ' + e.message);
@@ -532,7 +620,7 @@ function press() {
   } else if (state === 'titles') {
     if (picked !== null) return;
     // appui juste au début d'un titre : il visait sans doute le précédent
-    picked = (now - currentSince < 600 && current > 0) ? current - 1 : current;
+    picked = (now - currentSince < 600 && previous >= 0) ? previous : current;
     hush();
   } else if (state === 'reading') {
     cancel(); setState('idle');
