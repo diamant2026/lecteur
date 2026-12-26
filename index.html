@@ -98,7 +98,7 @@
 
 <script>
 'use strict';
-const VERSION = 18;
+const VERSION = 19;
 const $ = id => document.getElementById(id);
 document.querySelectorAll('.ver').forEach(e => { e.textContent = 'Version ' + VERSION; });
 const store = {
@@ -329,9 +329,9 @@ function shrink(src, w, h, max, q, up = 1) {
   return { data: c.toDataURL('image/jpeg', q).split(',')[1], size: `${c.width} × ${c.height}` };
 }
 function pack(src, w, h, label) {
-  const m = Math.max(w, h), size = m < 2600 ? 2600 : 3400;     // une petite page est agrandie, 2 fois au plus
+  const m = Math.max(w, h), size = Math.min(3400, Math.max(m, 1800));     // seule une très petite page est agrandie, 2 fois au plus
   const full = shrink(src, w, h, size, 0.76, 2);
-  return { data: full.data, small: { data: shrink(src, w, h, 1600, 0.7, 2).data }, light: { data: shrink(src, w, h, Math.min(m * 1.5, 2600), 0.6, 2).data },
+  return { data: full.data, small: { data: shrink(src, w, h, 1600, 0.7, 2).data }, light: { data: shrink(src, w, h, Math.min(size, 2400), 0.6, 2).data },
     label: `${label}, ${Math.round(full.data.length * 0.75 / 1024)} Ko` };
 }
 function toJpeg(src, w, h) {
@@ -470,33 +470,41 @@ async function ask(model, prompt, img, onText, signal, think) {
     throw e;
   } finally { clearTimeout(timer); signal.removeEventListener('abort', stop); }
 }
-// Si le premier modèle tarde, le second démarre sans attendre : le premier qui répond l'emporte
-// chosen : pour une lecture préparée d'avance, le second modèle n'est lancé que si l'article est choisi (évite d'encombrer la connexion)
-function askRetry(prompt, img, onText, signal, onWinner, chosen, think) {
-  const first = $('model').value, second = first === FALLBACK ? 'gemini-3.6-flash' : FALLBACK;
+// Demandes en relais : si la première tarde, une deuxième part, puis une troisième ; la première qui répond l'emporte.
+// chosen : pour une lecture préparée d'avance, les relais ne partent qu'une fois l'article choisi (évite d'encombrer la connexion)
+function askRetry(prompt, img, onText, signal, onWinner, chosen, think, log) {
+  const first = $('model').value, other = first === FALLBACK ? 'gemini-3.6-flash' : FALLBACK;
+  const plan = [[first, img], [FALLBACK, img.light || img], [other, img]], short = m => m.replace('gemini-', '');
   return new Promise((resolve, reject) => {
-    const ctls = []; let winner = null, started = 0, failed = 0, over = false, timer = 0, authorized = !chosen, pending = false;
-    const end = (f, v) => { if (over) return; over = true; clearTimeout(timer); signal.removeEventListener('abort', stop); f(v); };
+    const ctls = [], timers = [], t0 = performance.now(); let winner = -1, failed = 0, next = 0, over = false, authorized = !chosen, last = null;
+    const end = (f, v) => { if (over) return; over = true; timers.forEach(clearTimeout); signal.removeEventListener('abort', stop); f(v); };
     const stop = () => { ctls.forEach(c => c.abort()); end(reject, new Error('arrêt')); };
     signal.addEventListener('abort', stop);
     if (signal.aborted) return stop();
-    const launch = model => {
-      if (over || winner || ctls[model]) return;
-      const c = new AbortController(); ctls[model] = c; ctls.push(c); started++;
-      ask(model, prompt, img, t => {
+    const launch = upto => {
+      if (over || winner >= 0 || next >= plan.length || next > upto) return;
+      const i = next++, [model, pic] = plan[i], c = ctls[i] = new AbortController(), t1 = performance.now();
+      ask(model, prompt, pic, t => {
         if (over) return;
-        if (!winner) { winner = model; clearTimeout(timer); ctls.forEach(x => { if (x !== c) x.abort(); }); onWinner?.(model); }
-        if (winner === model) onText(t);
-      }, c.signal, think).then(v => { if (winner === model) end(resolve, v); }, e => {
-        if (winner && winner !== model) return;
-        failed++;
-        if (winner === model || [401, 403].includes(e.status)) { ctls.forEach(x => x.abort()); return end(reject, e); }
-        if (started === 1 && !signal.aborted) { if (authorized) launch(second); else pending = true; } else if (failed === started) end(reject, e);
+        if (winner < 0) { winner = i; ctls.forEach(x => { if (x !== c) x.abort(); }); if (i) log?.push(`relais ${i} (${short(model)}) a répondu en ${((performance.now() - t1) / 1000).toFixed(1)} s`); onWinner?.(model); }
+        if (winner === i) onText(t);
+      }, c.signal, think).then(v => { if (winner === i) end(resolve, v); }, e => {
+        if (over || (winner >= 0 && winner !== i)) return;
+        failed++; last = e; if (!signal.aborted) log?.push(`${short(model)} : ${e.message.slice(0, 90)} (${((performance.now() - t1) / 1000).toFixed(1)} s)`);
+        if (winner === i || [401, 403].includes(e.status)) { ctls.forEach(x => x.abort()); return end(reject, e); }
+        if (failed >= plan.length) return end(reject, e);
+        // refus immédiat (service saturé) : on souffle un peu avant de redemander
+        if (authorized) timers.push(setTimeout(() => launch(plan.length), 600 * failed));
       });
     };
-    launch(first);
-    const hedge = () => { if (!over && !winner) timer = setTimeout(() => launch(second), first === FALLBACK ? 4000 : 6000); };
-    if (chosen) chosen.then(() => { authorized = true; if (pending) launch(second); else hedge(); }); else hedge();
+    launch(0);
+    const relay = () => {
+      authorized = true; if (over || winner >= 0) return;
+      const waited = performance.now() - t0;     // déjà longtemps sans réponse, ou échec : le relais part tout de suite
+      if (failed) launch(plan.length);
+      timers.push(setTimeout(() => launch(1), chosen ? Math.max(0, Math.min(2500, 5000 - waited)) : 3500), setTimeout(() => launch(2), chosen ? 5000 : 7000));
+    };
+    if (chosen) chosen.then(relay); else relay();
   });
 }
 // Lecture d'un article, lancée d'avance pendant l'annonce de son titre
@@ -504,8 +512,8 @@ function startArticle(title, img, signal, known) {
   const c = new AbortController(), abort = () => c.abort();
   if (signal.aborted) abort(); else signal.addEventListener('abort', abort);
   let choose; const chosen = new Promise(f => { choose = f; });
-  const a = { choose, chunks: [], listener: null, error: null, model: '', abort };
-  a.done = askRetry(pArticle(title, false, known), img, t => { a.chunks.push(t); a.listener?.(t); }, c.signal, m => { a.model = m; }, chosen, title === WHOLE);
+  const a = { choose, log: [], chunks: [], listener: null, error: null, model: '', abort };
+  a.done = askRetry(pArticle(title, false, known), img, t => { a.chunks.push(t); a.listener?.(t); }, c.signal, m => { a.model = m; }, chosen, title === WHOLE, a.log);
   a.done.catch(e => { a.error = e; });
   a.listen = f => { a.chunks.forEach(f); a.listener = f; };
   return a;
@@ -523,7 +531,7 @@ const TTS = ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'];
 const PACE = { lent: 'calm and clear, speaking slowly, well articulated', treslent: 'calm and clear, speaking very slowly, well articulated, with pauses between sentences', normal: 'calm and clear, well articulated' };
 const RATE = 24000;
 // Demande la voix d'un passage ; on(Float32Array) reçoit le son au fil de l'eau. Renvoie la durée en secondes.
-async function ttsOnce(model, text, on, signal) {
+async function ttsOnce(model, text, on, signal, simple) {
   const c = new AbortController(), stop = () => c.abort();
   signal.addEventListener('abort', stop); if (signal.aborted) stop();
   let timer = setTimeout(stop, 7000), n = 0, rest = new Uint8Array(0), head = true, reason = '';
@@ -549,8 +557,8 @@ async function ttsOnce(model, text, on, signal) {
       method: 'POST', signal: c.signal,
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': $('key').value.trim() },
       body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: text.replace(/[<>]/g, ' '), speech_metadata: { style: PACE[$('pace').value] || PACE.lent } }] }],
-        generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { voice: $('reader').value } } }
+        contents: [{ role: 'user', parts: [{ text: text.replace(/[<>]/g, ' '), ...(simple ? {} : { speech_metadata: { style: PACE[$('pace').value] || PACE.lent } }) }] }],
+        generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: simple ? { prebuiltVoiceConfig: { voiceName: $('reader').value } } : { voice: $('reader').value } } }
       })
     });
     if (!r.ok) {
@@ -579,12 +587,33 @@ async function ttsOnce(model, text, on, signal) {
     e.partial = n > 0; throw e;
   } finally { clearTimeout(timer); signal.removeEventListener('abort', stop); }
 }
-let ttsFrom = 0;                           // modèle qui a marché en dernier
-async function tts(text, on, signal) {
-  for (let i = ttsFrom; ; i++) {
-    try { const d = await ttsOnce(TTS[i], text, on, signal); ttsFrom = i; return d; }
-    catch (e) { if (signal.aborted || e.partial || e.late || [401, 403].includes(e.status) || i + 1 >= TTS.length) throw e; }
-  }
+// Demande refusée (400) : on la réécrit plus simplement. Modèle lent ou saturé : l'autre part en relais.
+let ttsFrom = 0, ttsSimple = false; const ttsLog = [];
+function tts(text, on, signal) {
+  return new Promise((resolve, reject) => {
+    const ctls = []; let winner = -1, alive = 0, over = false, timer = 0, tried = new Set();
+    const end = (f, v) => { if (over) return; over = true; clearTimeout(timer); signal.removeEventListener('abort', stop); f(v); };
+    const stop = () => { ctls.forEach(c => c.abort()); end(reject, new Error('arrêt')); };
+    signal.addEventListener('abort', stop); if (signal.aborted) return stop();
+    const go = (m, simple) => {
+      const key = m + (simple ? 's' : ''); if (over || winner >= 0 || tried.has(key)) return false;
+      tried.add(key); alive++; const c = new AbortController(), id = ctls.push(c) - 1;
+      ttsOnce(TTS[m], text, f => {
+        if (over) return;
+        if (winner < 0) { winner = id; clearTimeout(timer); ctls.forEach(x => { if (x !== c) x.abort(); }); ttsFrom = m; ttsSimple = simple; }
+        if (winner === id) on(f);
+      }, c.signal, simple).then(v => { if (winner === id) end(resolve, v); }, e => {
+        alive--; if (over || (winner >= 0 && winner !== id)) return;
+        ttsLog.push(`${TTS[m].replace('gemini-', '')} : ${e.message}`);
+        if (winner === id || [401, 403].includes(e.status)) return end(reject, e);
+        const more = e.status === 400 ? go(m, !simple) || go(1 - m, simple) || go(1 - m, !simple) : go(1 - m, simple);
+        if (!more && !alive) end(reject, e);
+      });
+      return true;
+    };
+    go(ttsFrom, ttsSimple);
+    timer = setTimeout(() => go(1 - ttsFrom, ttsSimple), 3000);
+  });
 }
 // Un passage : préparé d'avance, puis joué
 function voicePart(text, signal) {
@@ -627,7 +656,8 @@ async function playPart(a, signal, onFirst) {
 }
 const HEAD = /^(Titre|Sous-titre|Croquis|Il y a (un|\d+) croquis)\b/;
 // Lit la file de phrases : passages groupés, le suivant préparé pendant que le précédent est dit
-async function readNaturally(sq, before, signal, alive, note) {
+async function readNaturally(sq, before, signal, alive, note, pause) {
+  ttsLog.length = 0;
   const parts = [], more = queue(); let failed = '', strikes = 0, finished = false, waiting = null;
   const wake = () => { if (waiting) { waiting(); waiting = null; } };
   const group = (async () => {
@@ -650,18 +680,20 @@ async function readNaturally(sq, before, signal, alive, note) {
     }
   })().finally(() => { finished = true; wake(); });
   await before;
+  if (actx.state !== 'running') await Promise.race([actx.resume().catch(() => {}), sleep(400)]);
   const t0 = performance.now();
   for (; alive(); playing++) {
     while (playing >= parts.length && !finished) await new Promise(f => { waiting = f; });
     const a = parts[playing]; if (!a || !alive()) break;
     if (HEAD.test(a.text)) await sleep(400);
+    await pause();                          // laisse finir « Un instant »
     let ok = false;
     if (!a.skip && !failed) ok = await playPart(a, signal, playing ? null : () => note(`Voix : ${$('reader').value} (Gemini), premiers mots en ${((performance.now() - t0) / 1000).toFixed(1)} s`));
     if (!alive()) break;
     if (!ok) {                              // secours : l'iPhone redit tout le passage, rien n'est sauté
       if (!failed) {                        // une panne passagère n'abandonne pas la belle voix ; la deuxième, si
         const why = a.error?.message || 'son interrompu', hard = !a.error || [401, 403, 429].includes(a.error.status);
-        note('Voix : iPhone, car ' + why);
+        note('Voix : iPhone, car ' + why + (ttsLog.length ? '\nEssais de voix : ' + [...new Set(ttsLog)].slice(-4).join(' ; ') : ''));
         if (hard || ++strikes > 1) { failed = why; parts.forEach(p => p.drop?.()); }
       }
       for (const l of a.text.split(/\n+|(?<=[.!?…]) (?=\S)/)) { if (!alive()) return; await say(l); }
@@ -788,6 +820,7 @@ async function session(getImage) {
   const signal = ctl.signal;
   const tp = performance.now();
   setState('busy'); $('text').textContent = ''; info('');
+  let failLog = () => '';
   try {
     let img = await getImage();
     if (!alive()) return;
@@ -798,7 +831,7 @@ async function session(getImage) {
     const direct = $('mode').value === 'premier';
     let first = '', choice = '', auto = false;
     const ready = [], heard = new Set(), text = $('engine').value === 'texte';
-    const titles = []; let listing = null;
+    const titles = [], titleLog = []; let listing = null;
     const named = () => titles.filter(t => !plain(t)), plan = () => titles.filter(t => !wholePage(t));
     // Titre suivant, ou rien si l'appui arrive pendant l'attente
     const nextOrPick = async q => {
@@ -823,7 +856,7 @@ async function session(getImage) {
 
     // 1. Titres
     const q = queue();
-    let buf = '', error = null, listed = false, alone = false, titleModel = '';
+    let buf = '', error = null, listed = false, alone = false, titleModel = ''; titleLog.length = 0;
     const add = l => {
       l = l.replace(/^[\s*#\-•]*(\d+\s*[.):]\s*)?/, '').replace(/[*_]+/g, '').trim();
       if (!l || /^aucun\.?$/i.test(l) || (titles.length && noTitle(l))) return;
@@ -834,7 +867,7 @@ async function session(getImage) {
     const scan = () => askRetry(P_TITLES, img.small, t => {
       if (!alive()) return;
       buf += t; const ls = buf.split('\n'); buf = ls.pop(); ls.forEach(add);
-    }, signal, m => { titleModel = m; }).then(() => { if (alive()) { add(buf); buf = ''; } });
+    }, signal, m => { titleModel = m; }, null, false, titleLog).then(() => { if (alive()) { add(buf); buf = ''; } });
     listing = scan().then(async () => {
       if (!alive() || titles.length || !img.wide) return;
       img = img.wide(); $('shot').src = 'data:image/jpeg;base64,' + img.small.data;   // rien de lisible : on reprend la photo entière
@@ -849,6 +882,7 @@ async function session(getImage) {
     await wait;
     if (!alive()) return;
     if (title === null) {
+      failLog = () => titleLog.join(' ; ');
       if (error) throw error;
       setState('idle');
       await say('Je ne vois pas de texte. Rapprochez la page et appuyez de nouveau.');
@@ -907,10 +941,10 @@ async function session(getImage) {
 
     for (;;) {      // un article, puis le rappel des titres restants
     setState('reading'); $('text').textContent = choice ? choice + '\n\n' : '';
-    const t1 = performance.now(), sq = queue();
+    const t1 = performance.now(), sq = queue(); let art = null, filler = Promise.resolve();
     const times = name => {
       const t = ((performance.now() - t1) / 1000).toFixed(1);
-      info(`Photo : ${img.label}\n${first ? `Premier titre reçu en ${first}\n` : ''}Début de l'article reçu en ${t} s (${name})`);
+      info(`Photo : ${img.label}\n${first ? `Premier titre reçu en ${first}\n` : ''}Début de l'article reçu en ${t} s (${name})` + ([...titleLog, ...(art?.log || [])].length ? '\nEssais : ' + [...titleLog, ...(art?.log || [])].join(' ; ') : ''));
     };
     const intro = say(isSketch(choice) ? 'Voici le croquis.' : auto ? 'Je lis.' : choice === WHOLE ? 'Je lis toute la page.' : noTitle(choice) ? 'Cette page n\'a pas de titre. Je lis le texte.' : choice ? 'Je lis. ' + spoken(choice) : 'Je lis.');
     let liveError = '';
@@ -931,10 +965,13 @@ async function session(getImage) {
       }
     }
     let raw = '', aerr = null, reason = '', t2 = '';
+    // pas de long silence : un mot rassure si le texte tarde
+    intro.then(() => sleep(3000)).then(() => { if (alive() && !t2 && !aerr) filler = say('Un instant.'); });
     const rd = reader(x => sq.push(x), named(), choice);
     drop(picked);
-    let art = ready[picked];
+    art = ready[picked];
     if (!art || (art.error && !art.chunks.length)) art = startArticle(choice, img, signal, plan());
+    failLog = () => [...titleLog, ...art.log].join(' ; ');
     art.choose();
     const hear = t => {
       if (!alive()) return;
@@ -946,15 +983,14 @@ async function session(getImage) {
     // Aucune réponse : dernier essai, seul sur la connexion, avec une photo plus légère
     const done = art.done.catch(e => {
       if (e.partial || art.chunks.length || !alive() || [401, 403, 429].includes(e.status)) throw e;
-      intro.then(() => { if (alive()) say('Un instant, je réessaie.'); });
-      art = startArticle(choice, img.light, signal, plan()); art.choose(); art.listen(hear);
+      const old = art.log; art = startArticle(choice, img.light, signal, plan()); art.log.unshift(...old); art.choose(); art.listen(hear);
       return art.done;
     });
     done.then(r => { reason = r; if (alive()) rd.end(); })
       .catch(e => { aerr = e; if (alive()) rd.end(); }).finally(() => sq.close());
 
     await intro;
-    if ($('reader').value !== 'iphone' && actx) await readNaturally(sq, intro, signal, alive, t => info($('info').textContent + '\n' + t));
+    if ($('reader').value !== 'iphone' && actx) await readNaturally(sq, intro, signal, alive, t => info($('info').textContent + '\n' + t), () => filler);
     else for (let s; alive() && (s = await sq.next()) !== null;) { if (/^(Titre|Sous-titre|Croquis)\b/.test(s)) await sleep(400); if (!alive()) return; await say(s); }
     if (!alive()) return;
     if (aerr && !aerr.partial) throw aerr;
@@ -965,7 +1001,7 @@ async function session(getImage) {
     }
   } catch (e) {
     if (!alive()) return;
-    info('Erreur : ' + e.message);
+    info('Erreur : ' + e.message + (failLog() ? '\nEssais : ' + failLog() : ''));
     ctl.abort(); setState('idle');           // « Appuyez de nouveau » : un appui pendant la phrase compte
     await say(/NotAllowed|NotFound|NotReadable/.test(e.name) || e.message === 'caméra' ? 'Je n\'ai pas accès à la caméra.' : [401, 403].includes(e.status) ? 'La clé Google est refusée.' : e.status === 429 ? 'La limite de Google est atteinte. Réessayez dans une minute.' : 'Je n\'ai pas réussi. Appuyez de nouveau.');
   } finally { if (alive()) { ctl.abort(); setState('idle'); } }   // coupe les lectures préparées pour rien
@@ -975,6 +1011,7 @@ function press() {
   const now = performance.now();
   if (now - lastPress < 500) return;       // double appui involontaire
   lastPress = now;
+  if (actx || state === 'idle') try { openAudio(); } catch {}      // iOS coupe parfois le son : chaque appui le rouvre
   if (capturing || starting || state === 'busy') {      // trop tôt : on ne perd ni la photo ni le rappel des titres
     if (!speechEnds.size) say('Un instant.');
     return;
