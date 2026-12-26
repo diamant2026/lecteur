@@ -61,7 +61,7 @@
     <input id="pause" type="range" min="1" max="6" step="0.5">
     <button id="start" class="primary">Démarrer</button>
     <p id="setupMsg" role="alert"></p>
-    <p class="note">Version 8</p>
+    <p class="note">Version 9</p>
   </section>
 
   <section id="app" hidden>
@@ -94,35 +94,43 @@ Un intertitre à l'intérieur d'un article n'est pas un titre, sauf si la page n
 Ignore les publicités, les noms de rubrique, tout ce qui est écrit à l'intérieur d'un croquis, d'un schéma ou d'un graphique, et les titres dont le texte n'est pas visible.
 Si la page commence par un texte sans titre, placé avant le premier titre, commence la liste par la ligne : Début de la page
 Si la page contient du texte mais aucun titre (roman, lettre, note, suite d'un article), réponds seulement : Texte de la page
+Après les titres, ajoute une ligne par croquis, schéma, dessin légendé, plan, carte, infographie ou graphique, sous la forme : Croquis : suivi de son sujet en moins de douze mots. Une carte de géographie compte comme un croquis ; une simple photographie, un logo ou une publicité, non.
 S'il n'y a ni texte lisible ni croquis, réponds : AUCUN
 Un titre par ligne, sans numéro, sans commentaire.`;
 const which = t => t ? `l'article « ${t} »` : 'le premier article';
 const WHOLE = 'Toute la page';
 // Gemini peut répondre « Texte de la page » avec une variante, ou recopier une phrase entière : ce n'est pas un titre
-const noTitle = t => !!t && (/texte de (la|cette) page|(aucun|pas de|sans) titre/i.test(t) || t.length > 180);
+const isSketch = t => /^croquis\s*:/i.test(t || '');
+const noTitle = t => !!t && !isSketch(t) && (/texte de (la|cette) page|(aucun|pas de|sans) titre/i.test(t) || t.length > 180);
 const wholePage = t => t === WHOLE || noTitle(t);
 const SKETCH = 'un croquis, un schéma, un dessin légendé, un plan, une carte, une infographie ou un graphique';
 // Repères lus par la page (jamais prononcés tels quels) : ils servent à annoncer les titres et les croquis
-const marks = whole => `
+const EXPLAIN = `L'explication s'adresse à quelqu'un qui ne voit pas le croquis : dis d'abord en une phrase de quoi il s'agit (carte, schéma, graphique) et quel est son sujet, puis décris simplement ce qu'il montre, puis termine par « En résumé, » et l'idée à retenir.
+Sers-toi des légendes, des annotations et des couleurs pour le comprendre, et explique leur sens avec des phrases, sans les énumérer. Cinq à huit phrases courtes. N'invente rien : si un point n'est pas lisible, dis-le.`;
+const marks = whole => whole ? `
 Repères à placer, chacun au début d'une nouvelle ligne :
-${whole ? "[TITRE] suivi du titre d'un article, seul sur sa ligne\n" : ''}[INTERTITRE] suivi d'un intertitre, seul sur sa ligne
+[TITRE] suivi du titre d'un article, seul sur sa ligne
+[INTERTITRE] suivi d'un intertitre, seul sur sa ligne
 [CROQUIS] suivi seulement du nombre de croquis, en chiffres
 [DESCRIPTION] suivi de l'explication d'un croquis
-Croquis : on appelle croquis ${SKETCH}. Une simple photographie n'en est pas un.
-Ne lis jamais les mots, légendes, flèches ou chiffres écrits dans un croquis, et ne l'explique pas au milieu du texte.
-Lis d'abord tout le texte. Ensuite seulement, s'il y a des croquis ${whole ? 'sur la page' : 'qui illustrent le texte lu'}, écris la ligne [CROQUIS], puis une ligne [DESCRIPTION] par croquis.
-Chaque explication s'adresse à quelqu'un qui ne voit pas le croquis : dis d'abord en une phrase quel est son sujet, puis décris simplement ce qu'il montre, puis termine par « En résumé, » et l'idée à retenir. Quatre à six phrases courtes, sans énumérer toutes les étiquettes, et sans rien inventer : si un point n'est pas lisible, dis-le.
-S'il n'y a aucun croquis, n'écris ni [CROQUIS] ni [DESCRIPTION].`;
+Croquis : on appelle croquis ${SKETCH}. Une simple photographie, un logo ou une publicité n'en est pas un.
+Ne lis pas mot à mot ce qui est écrit dans un croquis, et ne l'explique pas au milieu du texte.
+Lis d'abord tout le texte. Ensuite seulement, s'il y a des croquis sur la page, écris la ligne [CROQUIS], puis une ligne [DESCRIPTION] par croquis.
+${EXPLAIN}
+S'il n'y a aucun croquis, n'écris ni [CROQUIS] ni [DESCRIPTION].` : `
+Au début d'une nouvelle ligne, écris [INTERTITRE] suivi de chaque intertitre, seul sur sa ligne.
+Ne lis pas ce qui est écrit dans un croquis, un schéma, une carte ou un graphique : ils sont proposés à part.`;
 // le mode Live parle directement : il ne doit pas recevoir de repères
 const liveMarks = `
 Avant de lire un titre ou un intertitre, dis d'abord « Titre ». Ne lis pas les mots écrits dans un croquis ou un schéma : après le texte, dis combien il y a de croquis, puis décris et résume chacun en quelques phrases.`;
 const pArticle = (t, live) => {
+  if (isSketch(t)) return `Tu es la voix d'une personne qui voit mal. Sur cette photo, explique seulement ce croquis : « ${t.replace(/^croquis\s*:\s*/i, '')} ». Ne lis pas les articles.\n${EXPLAIN}\nCommence directement par l'explication. Texte simple, sans titre ni mise en forme.`;
   const top = /^début de la page\.?$/i.test(t || ''), whole = wholePage(t);
   const what = top ? 'lis le texte sans titre placé au début de la page, mot pour mot, de sa première ligne jusqu\'au premier titre exclu'
     : whole ? 'lis intégralement tout le texte de la page, mot pour mot, de la première à la dernière ligne visible'
     : `lis intégralement ${which(t)}, mot pour mot, du titre jusqu'à la dernière phrase`;
   return `Tu es la voix d'une personne qui voit mal. Sur cette photo, ${what}, en respectant l'ordre des colonnes.
-${whole ? 'Si deux pages sont visibles, lis d\'abord celle de gauche, puis celle de droite. Ne lis pas les numéros de page.\n' : ''}Pour le texte : ne résume rien, ne reformule rien et n'ajoute aucun commentaire. Recolle les mots coupés en fin de ligne. Si un mot est illisible, signale-le.
+${whole ? 'Si deux pages sont visibles, lis d\'abord celle de gauche, puis celle de droite. Ne lis pas les numéros de page.\n' : ''}Pour le texte : ne résume rien, ne reformule rien et n'ajoute aucun commentaire. Recolle les mots coupés en fin de ligne. Si un mot est illisible, signale-le. Ne lis pas les petits numéros de renvoi aux notes, et ne récite pas les adresses internet : dis seulement « adresse internet ».
 ${!whole && !top && t ? 'Le titre vient d\'être annoncé : commence juste après. ' : ''}${whole ? '' : 'Ne lis pas les légendes, les publicités, les autres articles ni la page voisine.\n'}Si le texte est coupé par le bord de la photo, termine le texte par « La suite n'est pas visible. » Texte simple, sans mise en forme.${live ? liveMarks : marks(whole)}`;
 };
 // Transforme le texte reçu en phrases à dire, en annonçant titres et croquis
@@ -491,7 +499,7 @@ async function session(getImage) {
       if (!alive()) return;
       add(buf);
       // dernier choix de la liste, utile si les titres sont mal repérés
-      if (titles.length > 1) { titles.push(WHOLE); q.push(WHOLE); }
+      if (titles.length > 1) { titles.push(WHOLE); q.push(WHOLE); $('text').textContent += `\n${titles.length}. ${WHOLE}`; }
     }).catch(e => { error = e; }).finally(() => { listed = true; q.close(); });
 
     let title = await q.next();
@@ -533,12 +541,13 @@ async function session(getImage) {
       if (direct || wholePage(choice) || auto) { await say(direct ? 'Fin de l\'article.' : 'Fin de la page.'); return false; }
       heard.add(picked);
       setState('busy');                        // un appui trop tôt ne coupe pas le rappel
-      await Promise.all([listing, say('Fin de l\'article.')]);
+      await Promise.all([listing, say(isSketch(choice) ? 'Fin du croquis.' : 'Fin de l\'article.')]);
       if (!alive()) return false;
       const left = titles.map((_, k) => k).filter(k => !heard.has(k) && titles[k] !== WHOLE);
-      if (!left.length) { await say('Vous avez écouté tous les articles de la page.'); return false; }
-      $('text').textContent = 'Titres restants\n\n' + left.map(k => titles[k]).join('\n');
-      await say(left.length === 1 ? 'Il reste un titre.' : `Il reste ${left.length} titres.`);
+      if (!left.length) { await say('Vous avez écouté toute la page.'); return false; }
+      $('text').textContent = 'Il reste\n\n' + left.map(k => titles[k]).join('\n');
+      const ns = left.filter(k => isSketch(titles[k])).length, nt = left.length - ns;
+      await say('Il reste ' + [nt ? (nt === 1 ? 'un titre' : nt + ' titres') : '', ns ? (ns === 1 ? 'un croquis' : ns + ' croquis') : ''].filter(Boolean).join(' et ') + '.');
       if (!alive()) return false;
       picked = null; current = previous = -1;
       for (const k of left) {
@@ -560,7 +569,7 @@ async function session(getImage) {
       const t = ((performance.now() - t1) / 1000).toFixed(1);
       info(`Photo : ${img.label}\n${first ? `Premier titre reçu en ${first}\n` : ''}Début de l'article reçu en ${t} s (${name})`);
     };
-    const intro = say(auto ? 'Je lis.' : choice === WHOLE ? 'Je lis toute la page.' : noTitle(choice) ? 'Cette page n\'a pas de titre. Je lis le texte.' : choice ? 'Je lis : ' + choice + '.' : 'Je lis.');
+    const intro = say(isSketch(choice) ? 'Voici le croquis.' : auto ? 'Je lis.' : choice === WHOLE ? 'Je lis toute la page.' : noTitle(choice) ? 'Cette page n\'a pas de titre. Je lis le texte.' : choice ? 'Je lis : ' + choice + '.' : 'Je lis.');
     let liveError = '';
     if ($('engine').value !== 'texte') {
       try {
