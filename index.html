@@ -40,7 +40,7 @@
     <p class="note">Elle reste sur cet iPhone et n'est envoyée qu'à Google.</p>
     <label for="engine">Lecture de l'article</label>
     <select id="engine">
-      <option value="texte">Gemini normal, voix de l'iPhone (conseillé)</option>
+      <option value="texte">Gemini normal (conseillé)</option>
       <option value="gemini-3.8-live">Essai : Gemini Live (3.8)</option>
       <option value="gemini-4-live">Essai : Gemini Live (4)</option>
     </select>
@@ -55,7 +55,24 @@
       <option value="gemini-3.6-flash">Équilibré (3.6 Flash)</option>
       <option value="gemini-3.8-flash">Le plus soigné (3.8 Flash)</option>
     </select>
-    <label for="rate">Vitesse de la voix de l'iPhone : <span id="rateVal"></span></label>
+    <label for="reader">Voix qui lit les articles</label>
+    <select id="reader">
+      <option value="Charon">Homme, posée (conseillé)</option>
+      <option value="Iapetus">Homme, claire</option>
+      <option value="Schedar">Homme, régulière</option>
+      <option value="Gacrux">Femme, mûre</option>
+      <option value="Kore">Femme, ferme</option>
+      <option value="iphone">Voix de l'iPhone (secours)</option>
+    </select>
+    <label for="pace">Débit de cette voix</label>
+    <select id="pace">
+      <option value="lent">Lent (conseillé)</option>
+      <option value="treslent">Très lent</option>
+      <option value="normal">Normal</option>
+    </select>
+    <p><button id="sample" class="small" type="button">Écouter un exemple</button></p>
+    <p id="sampleMsg" class="note" role="status"></p>
+    <label for="rate">Vitesse des consignes (voix de l'iPhone) : <span id="rateVal"></span></label>
     <input id="rate" type="range" min="0.6" max="1.2" step="0.05">
     <label for="pause">Pause après chaque titre : <span id="pauseVal"></span> s</label>
     <input id="pause" type="range" min="1" max="6" step="0.5">
@@ -81,7 +98,7 @@
 
 <script>
 'use strict';
-const VERSION = 17;
+const VERSION = 18;
 const $ = id => document.getElementById(id);
 document.querySelectorAll('.ver').forEach(e => { e.textContent = 'Version ' + VERSION; });
 const store = {
@@ -501,6 +518,158 @@ function openAudio() {
   actx = actx || new (window.AudioContext || window.webkitAudioContext)();
   actx.resume().catch(() => {});
 }
+/* ---------- Voix naturelle : Gemini prononce le texte déjà transcrit ---------- */
+const TTS = ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'];
+const PACE = { lent: 'calm and clear, speaking slowly, well articulated', treslent: 'calm and clear, speaking very slowly, well articulated, with pauses between sentences', normal: 'calm and clear, well articulated' };
+const RATE = 24000;
+// Demande la voix d'un passage ; on(Float32Array) reçoit le son au fil de l'eau. Renvoie la durée en secondes.
+async function ttsOnce(model, text, on, signal) {
+  const c = new AbortController(), stop = () => c.abort();
+  signal.addEventListener('abort', stop); if (signal.aborted) stop();
+  let timer = setTimeout(stop, 7000), n = 0, rest = new Uint8Array(0), head = true, reason = '';
+  const feed = b64 => {
+    const bin = atob(b64); let b = new Uint8Array(rest.length + bin.length); b.set(rest);
+    for (let i = 0; i < bin.length; i++) b[rest.length + i] = bin.charCodeAt(i);
+    if (head) {                            // au cas où le son arriverait avec un en-tête WAV
+      if (b.length < 4) { rest = b; return; }
+      if (String.fromCharCode(...b.slice(0, 4)) === 'RIFF') {
+        let k = 12; while (k + 8 <= b.length && String.fromCharCode(...b.slice(k, k + 4)) !== 'data') k += 8 + (b[k + 4] | b[k + 5] << 8 | b[k + 6] << 16);
+        if (k + 8 > b.length) { rest = b; return; }
+        b = b.slice(k + 8);
+      }
+      head = false;
+    }
+    const m = b.length >> 1; rest = b.slice(m * 2); if (!m) return;
+    const v = new DataView(b.buffer, b.byteOffset, m * 2), f = new Float32Array(m);
+    for (let i = 0; i < m; i++) f[i] = v.getInt16(i * 2, true) / 32768;
+    n += m; on(f);
+  };
+  try {
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`, {
+      method: 'POST', signal: c.signal,
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': $('key').value.trim() },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: text.replace(/[<>]/g, ' '), speech_metadata: { style: PACE[$('pace').value] || PACE.lent } }] }],
+        generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { voice: $('reader').value } } }
+      })
+    });
+    if (!r.ok) {
+      let m = ''; try { m = (await r.json()).error?.message || ''; } catch {}
+      const e = new Error(`Google ${r.status} ${m}`.slice(0, 160)); e.status = r.status; throw e;
+    }
+    const rd = r.body.getReader(), dec = new TextDecoder(); let buf = '';
+    for (;;) {
+      const { done, value } = await rd.read();
+      buf += done ? dec.decode() + '\n' : dec.decode(value, { stream: true });
+      const lines = buf.split(/\r?\n/); buf = lines.pop();
+      for (const l of lines) {
+        if (!l.startsWith('data:')) continue;
+        let j; try { j = JSON.parse(l.slice(5)); } catch { continue; }
+        const k = j.candidates?.[0]; reason = k?.finishReason || j.promptFeedback?.blockReason || reason;
+        for (const q of k?.content?.parts || []) if (q.inlineData?.data) { feed(q.inlineData.data); clearTimeout(timer); timer = setTimeout(stop, 10000); }
+      }
+      if (done) break;
+    }
+    if (!n) throw new Error('voix vide ' + reason);
+    if (reason && reason !== 'STOP') throw new Error('voix coupée ' + reason);
+    if (n / RATE < text.length / 32) throw new Error('voix incomplète');     // trop court pour avoir tout dit
+    return n / RATE;
+  } catch (e) {
+    if (c.signal.aborted && !signal.aborted) { e = new Error('la voix Google n\'a pas répondu à temps'); e.late = true; }
+    e.partial = n > 0; throw e;
+  } finally { clearTimeout(timer); signal.removeEventListener('abort', stop); }
+}
+let ttsFrom = 0;                           // modèle qui a marché en dernier
+async function tts(text, on, signal) {
+  for (let i = ttsFrom; ; i++) {
+    try { const d = await ttsOnce(TTS[i], text, on, signal); ttsFrom = i; return d; }
+    catch (e) { if (signal.aborted || e.partial || e.late || [401, 403].includes(e.status) || i + 1 >= TTS.length) throw e; }
+  }
+}
+// Un passage : préparé d'avance, puis joué
+function voicePart(text, signal) {
+  const c = new AbortController(), stop = () => c.abort();
+  signal.addEventListener('abort', stop); if (signal.aborted) stop();
+  const a = { text, chunks: [], ended: false, error: null, drop: stop };
+  a.done = tts(text, f => a.chunks.push(f), c.signal).catch(e => { a.error = e; }).finally(() => { a.ended = true; signal.removeEventListener('abort', stop); });
+  return a;
+}
+// Un peu plus fort et plus régulier, pour quelqu'un qui entend mal
+let louder = null;
+function speaker(ctx) {
+  if (louder?.context === ctx) return louder;
+  const k = ctx.createDynamicsCompressor(), g = ctx.createGain();
+  k.threshold.value = -24; k.ratio.value = 4; k.attack.value = 0.005; k.release.value = 0.2; g.gain.value = 1.1;
+  k.connect(g); g.connect(ctx.destination); return louder = k;
+}
+// Joue un passage jusqu'au bout. Faux si le son n'a pas pu être dit en entier.
+async function playPart(a, signal, onFirst) {
+  const live = new Set(), out = speaker(actx);
+  const kill = () => { live.forEach(x => { try { x.stop(); } catch {} }); live.clear(); };
+  signal.addEventListener('abort', kill);
+  try {
+    let at = 0, k = 0, stuck = 0;
+    for (;;) {
+      if (signal.aborted) return true;
+      while (k < a.chunks.length) {
+        const f = a.chunks[k++], b = actx.createBuffer(1, f.length, RATE); b.copyToChannel(f, 0);
+        const x = actx.createBufferSource(); x.buffer = b; x.connect(out);
+        if (at < actx.currentTime + 0.02) at = actx.currentTime + (k === 1 ? 0.15 : 0.05);
+        x.start(at); at += b.duration; live.add(x); x.onended = () => live.delete(x);
+        if (k === 1) onFirst?.();
+      }
+      if (a.error) { kill(); return false; }
+      if (a.ended && actx.currentTime >= at) return true;
+      if (actx.state !== 'running') { actx.resume().catch(() => {}); if ((stuck += 40) > 3000) { kill(); return false; } } else stuck = 0;
+      await sleep(40);
+    }
+  } finally { signal.removeEventListener('abort', kill); }
+}
+const HEAD = /^(Titre|Sous-titre|Croquis|Il y a (un|\d+) croquis)\b/;
+// Lit la file de phrases : passages groupés, le suivant préparé pendant que le précédent est dit
+async function readNaturally(sq, before, signal, alive, note) {
+  const parts = [], more = queue(); let failed = '', strikes = 0, finished = false, waiting = null;
+  const wake = () => { if (waiting) { waiting(); waiting = null; } };
+  const group = (async () => {
+    let g = '', n = 0;
+    const out = () => { if (g) { more.push(g); n++; g = ''; } };
+    for (let x; (x = await sq.next()) !== null;) {
+      if (HEAD.test(x)) out();
+      g += (g ? (HEAD.test(g) && !/\n/.test(g) ? '\n\n' : ' ') : '') + x;
+      if (g.length >= (n === 0 ? 70 : n === 1 ? 220 : 480)) out();   // court au début, pour parler vite
+    }
+    out(); more.close();
+  })();
+  // au plus deux passages d'avance
+  let playing = 0;
+  const fill = (async () => {
+    for (let t; (t = await more.next()) !== null;) {
+      while (parts.length > playing + 1 && alive()) await sleep(60);
+      if (!alive()) return;
+      parts.push(failed ? { text: t, skip: true } : voicePart(t, signal)); wake();
+    }
+  })().finally(() => { finished = true; wake(); });
+  await before;
+  const t0 = performance.now();
+  for (; alive(); playing++) {
+    while (playing >= parts.length && !finished) await new Promise(f => { waiting = f; });
+    const a = parts[playing]; if (!a || !alive()) break;
+    if (HEAD.test(a.text)) await sleep(400);
+    let ok = false;
+    if (!a.skip && !failed) ok = await playPart(a, signal, playing ? null : () => note(`Voix : ${$('reader').value} (Gemini), premiers mots en ${((performance.now() - t0) / 1000).toFixed(1)} s`));
+    if (!alive()) break;
+    if (!ok) {                              // secours : l'iPhone redit tout le passage, rien n'est sauté
+      if (!failed) {                        // une panne passagère n'abandonne pas la belle voix ; la deuxième, si
+        const why = a.error?.message || 'son interrompu', hard = !a.error || [401, 403, 429].includes(a.error.status);
+        note('Voix : iPhone, car ' + why);
+        if (hard || ++strikes > 1) { failed = why; parts.forEach(p => p.drop?.()); }
+      }
+      for (const l of a.text.split(/\n+|(?<=[.!?…]) (?=\S)/)) { if (!alive()) return; await say(l); }
+    }
+    a.chunks = null;
+  }
+  if (alive()) await Promise.all([group, fill]);
+}
 function pcmPlayer(gate) {
   let at = 0, dead = false, left = 0, ended = null, chain = gate.then(() => actx.resume().catch(() => {}));
   const live = new Set();
@@ -785,7 +954,8 @@ async function session(getImage) {
       .catch(e => { aerr = e; if (alive()) rd.end(); }).finally(() => sq.close());
 
     await intro;
-    for (let s; alive() && (s = await sq.next()) !== null;) { if (/^(Titre|Sous-titre|Croquis)\b/.test(s)) await sleep(400); if (!alive()) return; await say(s); }
+    if ($('reader').value !== 'iphone' && actx) await readNaturally(sq, intro, signal, alive, t => info($('info').textContent + '\n' + t));
+    else for (let s; alive() && (s = await sq.next()) !== null;) { if (/^(Titre|Sous-titre|Croquis)\b/.test(s)) await sleep(400); if (!alive()) return; await say(s); }
     if (!alive()) return;
     if (aerr && !aerr.partial) throw aerr;
     const cut = aerr || (reason && reason !== 'STOP');
@@ -839,12 +1009,32 @@ $('file').addEventListener('change', () => {
   if (f && !capturing && !starting) { cancel(); session(() => fromFile(f)); }
 });
 $('settings').addEventListener('click', () => { cancel(); setState('idle'); $('app').hidden = true; $('setup').hidden = false; });
+// Exemple de voix, pour choisir avec la personne qui écoute
+let sampling = null;
+const stopSample = () => { sampling?.abort(); sampling = null; hush(); $('sample').textContent = 'Écouter un exemple'; };
+$('sample').addEventListener('click', async () => {
+  if (sampling) return stopSample();
+  const text = 'Bonjour. Voici comment je lirai votre journal. Titre : Le printemps est en avance. Depuis une semaine, les premières fleurs apparaissent dans les jardins de la ville.';
+  pickVoice(); try { openAudio(); } catch {}
+  const me = sampling = new AbortController(); $('sample').textContent = 'Arrêter'; $('sampleMsg').textContent = '';
+  if ($('reader').value === 'iphone') await say(text);
+  else if (!$('key').value.trim()) $('sampleMsg').textContent = 'Collez d\'abord votre clé Google.';
+  else {
+    const a = voicePart(text, me.signal), t0 = performance.now(); $('sampleMsg').textContent = 'La voix arrive…';
+    const ok = await playPart(a, me.signal, () => { $('sampleMsg').textContent = `Premiers mots en ${((performance.now() - t0) / 1000).toFixed(1)} s`; });
+    if (!ok && !me.signal.aborted) $('sampleMsg').textContent = 'Voix indisponible : ' + (a.error?.message || 'son bloqué') + '. L\'iPhone lira à sa place.';
+  }
+  if (sampling === me) stopSample();
+});
+for (const k of ['reader', 'pace']) $(k).addEventListener('change', () => { store.set(k, $(k).value); if (sampling) stopSample(); });
 $('start').addEventListener('click', async () => {
+  if (sampling) stopSample();
   if (starting || capturing) return;
   if (!$('key').value.trim()) { $('setupMsg').textContent = 'Collez d\'abord votre clé Google.'; return; }
   store.set('modele7', $('model').value);
   store.set('pause12', $('pause').value);
-  for (const k of ['key', 'mode', 'rate']) store.set(k, $(k).value.trim());
+  for (const k of ['key', 'mode', 'reader', 'pace']) store.set(k, $(k).value.trim());
+  store.set('rate18', $('rate').value);
   store.set('moteur3', $('engine').value);
   $('setupMsg').textContent = ''; starting = true; $('start').disabled = true;
   pickVoice(); try { openAudio(); } catch {}
@@ -870,7 +1060,9 @@ $('model').value = store.get('modele7', FALLBACK);
 if (!$('model').value) $('model').value = FALLBACK;
 $('engine').value = store.get('moteur3', 'texte');
 $('mode').value = store.get('mode', 'titres');
-$('rate').value = store.get('rate', '0.9');
+$('rate').value = store.get('rate18', '0.8');
+$('reader').value = store.get('reader', 'Charon'); if (!$('reader').value) $('reader').value = 'Charon';
+$('pace').value = store.get('pace', 'lent'); if (!$('pace').value) $('pace').value = 'lent';
 $('pause').value = store.get('pause12', '4.5');
 $('rate').oninput = $('pause').oninput = show; show();
 speechSynthesis.onvoiceschanged = pickVoice; pickVoice();
