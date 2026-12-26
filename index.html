@@ -61,7 +61,7 @@
     <input id="pause" type="range" min="1" max="6" step="0.5">
     <button id="start" class="primary">Démarrer</button>
     <p id="setupMsg" role="alert"></p>
-    <p class="note">Version 16</p>
+    <p class="note ver"></p>
   </section>
 
   <section id="app" hidden>
@@ -74,13 +74,16 @@
       <button id="fileBtn" class="small">Essayer avec une photo</button>
       <button id="settings" class="small">Réglages</button>
     </div>
+    <p class="note ver"></p>
     <input id="file" type="file" accept="image/*" hidden>
   </section>
 </main>
 
 <script>
 'use strict';
+const VERSION = 17;
 const $ = id => document.getElementById(id);
+document.querySelectorAll('.ver').forEach(e => { e.textContent = 'Version ' + VERSION; });
 const store = {
   get(k, d) { try { return localStorage.getItem('lecteur.' + k) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem('lecteur.' + k, v); } catch {} }
@@ -106,7 +109,7 @@ const wholePage = t => t === WHOLE || noTitle(t);
 const SKETCH = 'un croquis, un schéma, un dessin légendé, un plan, une carte, une infographie ou un graphique';
 // Repères lus par la page (jamais prononcés tels quels) : ils servent à annoncer les titres et les croquis
 const EXPLAIN = `L'explication s'adresse à quelqu'un qui ne voit pas le croquis : dis d'abord en une phrase de quoi il s'agit (carte, schéma, graphique) et quel est son sujet, puis décris simplement ce qu'il montre, puis termine par « En résumé, » et l'idée à retenir.
-Sers-toi des légendes, des annotations et des couleurs pour le comprendre, et explique leur sens avec des phrases, sans les énumérer. Cinq à huit phrases courtes. N'invente rien : si un point n'est pas lisible, dis-le.`;
+Sers-toi des légendes, des annotations et des couleurs pour le comprendre, et explique leur sens avec des phrases, sans les énumérer. Les phrases imprimées sur le croquis ou autour donnent ses conclusions : reprends-les fidèlement, avec les lieux et les chiffres exacts, et ne les contredis pas dans ton résumé. Cinq à huit phrases courtes. N'invente rien : si un point n'est pas lisible, dis-le.`;
 const marks = whole => whole ? `
 Repères à placer, chacun au début d'une nouvelle ligne :
 [TITRE] suivi du titre d'un article, seul sur sa ligne
@@ -116,6 +119,9 @@ N'oublie aucun de ces repères : la personne ne voit pas la page et doit savoir 
 [DESCRIPTION] suivi de l'explication d'un croquis
 Croquis : on appelle croquis ${SKETCH}. Une simple photographie, un logo ou une publicité n'en est pas un.
 Ne lis pas mot à mot ce qui est écrit dans un croquis, et ne l'explique pas au milieu du texte.
+Ordre de lecture : termine une colonne de haut en bas avant de passer à la suivante. Écris chaque titre ou intertitre à sa place exacte, juste avant le texte imprimé directement sous lui, jamais plus tôt.
+Si la première colonne commence par la suite d'un texte sans titre au-dessus de lui, lis d'abord ce texte, puis le titre qui vient après.
+Les phrases imprimées sur une carte, dans un schéma ou autour, même en gros ou en gras, sont des annotations du croquis : ce ne sont ni des titres ni du texte à lire.
 Lis d'abord tout le texte. Ensuite seulement, s'il y a des croquis sur la page, écris la ligne [CROQUIS], puis une ligne [DESCRIPTION] par croquis.
 ${EXPLAIN}
 S'il n'y a aucun croquis, n'écris ni [CROQUIS] ni [DESCRIPTION].` : `
@@ -128,6 +134,10 @@ Avant de lire un titre ou un intertitre, dis d'abord « Titre ». Ne lis pas les
 const plain = t => !t || isSketch(t) || wholePage(t) || /^début de la page\.?$/i.test(t);
 const spoken = t => (plain(t) ? t : 'Titre : ' + t).replace(/\s*\.$/, '') + (/[?!…]$/.test(t) ? '' : '.');
 const norm = t => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+// Plan déjà repéré : fixe l'ordre de lecture de toute la page
+const outline = known => '\nPlan déjà repéré sur cette page, à suivre dans cet ordre :\n' + known.filter(k => !isSketch(k)).map((k, i) =>
+  `${i + 1}. ` + (plain(k) ? 'le texte sans titre du début de la page, lu en premier et sans rien annoncer' : `[TITRE] ${k}, puis le texte placé sous ce titre`)).join('\n')
+  + '\nSi un texte de la page manque dans ce plan, lis-le aussi, à sa place.';
 const pArticle = (t, live, known = []) => {
   if (isSketch(t)) return `Tu es la voix d'une personne qui voit mal. Sur cette photo, explique seulement ce croquis : « ${t.replace(/^croquis\s*:\s*/i, '')} ». Ne lis pas les articles.\n${EXPLAIN}\nCommence directement par l'explication. Texte simple, sans titre ni mise en forme.`;
   const top = /^début de la page\.?$/i.test(t || ''), whole = wholePage(t);
@@ -136,7 +146,7 @@ const pArticle = (t, live, known = []) => {
     : `lis intégralement ${which(t)}, mot pour mot, du titre jusqu'à la dernière phrase`;
   return `Tu es la voix d'une personne qui voit mal. Sur cette photo, ${what}, en respectant l'ordre des colonnes.
 ${whole ? 'Si deux pages sont visibles, lis d\'abord celle de gauche, puis celle de droite. Ne lis pas les numéros de page.\n' : ''}Pour le texte : ne résume rien, ne reformule rien et n'ajoute aucun commentaire. Recolle les mots coupés en fin de ligne. Si un mot est illisible, signale-le. Ne lis pas les petits numéros de renvoi aux notes, et ne récite pas les adresses internet : dis seulement « adresse internet ».
-${!whole && !top && t ? 'Le titre vient d\'être annoncé : commence juste après. ' : ''}${whole ? '' : 'Ne lis pas les légendes, les publicités, les autres articles ni la page voisine.\n'}Si le texte est coupé par le bord de la photo, termine le texte par « La suite n'est pas visible. » Texte simple, sans mise en forme.${live ? liveMarks : marks(whole) + (whole && known.length ? '\nTitres déjà repérés sur cette page, à faire précéder de [TITRE] : ' + known.map(k => `« ${k} »`).join(', ') + '.' : '')}`;
+${!whole && !top && t ? 'Le titre vient d\'être annoncé : commence juste après. ' : ''}${whole ? '' : 'Ne lis pas les légendes, les publicités, les autres articles ni la page voisine.\n'}Si le texte est coupé par le bord de la photo, termine le texte par « La suite n'est pas visible. » Texte simple, sans mise en forme.${live ? liveMarks : marks(whole) + (whole && known.some(k => !isSketch(k)) ? outline(known) : '')}`;
 };
 // Transforme le texte reçu en phrases à dire, en annonçant titres et croquis
 const MARK = /^[\s*#>]*\[\s*(TITRE|INTERTITRE|SOUS-TITRE|CROQUIS|DESCRIPTION)\s*\][\s*:]*/i;
@@ -377,11 +387,13 @@ async function capture(said) {
   if (!v.videoWidth) throw new Error('caméra');
   await sleep(500);                        // mise au point et lumière
   await Promise.race([said, sleep(1500)]);   // la consigne d'abord, le bruit et la rafale ensuite
+  let sound = 'absent';
+  try { if (actx.state !== 'running') await Promise.race([actx.resume(), sleep(300)]); sound = actx.state === 'running' ? 'actif' : actx.state; } catch {}
   const quiet = ticking(actx); let done = false, shots;
   try { shots = await burst(v); done = true; } finally { quiet(done); }
   const { canvas, count, best, scores } = shots;
   const img = toJpeg(canvas, canvas.width, canvas.height);
-  img.note = `Rafale : image ${best} sur ${count} gardée, netteté ${Math.round(Math.max(...scores))} (la moins nette : ${Math.round(Math.min(...scores))})`;
+  img.note = `Rafale : image ${best} sur ${count} gardée, netteté ${Math.round(Math.max(...scores))} (la moins nette : ${Math.round(Math.min(...scores))})\nSon des tics : ${sound}`;
   return img;
 }
 async function fromFile(f) {
@@ -393,7 +405,7 @@ async function fromFile(f) {
 }
 
 /* ---------- Gemini : réponse lue au fil de l'eau ---------- */
-async function ask(model, prompt, img, onText, signal) {
+async function ask(model, prompt, img, onText, signal, think) {
   const c = new AbortController();
   const stop = () => c.abort();
   signal.addEventListener('abort', stop);
@@ -405,7 +417,7 @@ async function ask(model, prompt, img, onText, signal) {
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': $('key').value.trim() },
       body: JSON.stringify({
         contents: [{ parts: [{ inlineData: { mimeType: 'image/jpeg', data: img.data } }, { text: prompt }] }],
-        generationConfig: { thinkingConfig: { thinkingLevel: model === 'gemini-3.8-flash' ? 'low' : 'minimal' } }
+        generationConfig: { thinkingConfig: { thinkingLevel: think || model === 'gemini-3.8-flash' ? 'low' : 'minimal' } }
       })
     });
     if (!r.ok) {
@@ -443,7 +455,7 @@ async function ask(model, prompt, img, onText, signal) {
 }
 // Si le premier modèle tarde, le second démarre sans attendre : le premier qui répond l'emporte
 // chosen : pour une lecture préparée d'avance, le second modèle n'est lancé que si l'article est choisi (évite d'encombrer la connexion)
-function askRetry(prompt, img, onText, signal, onWinner, chosen) {
+function askRetry(prompt, img, onText, signal, onWinner, chosen, think) {
   const first = $('model').value, second = first === FALLBACK ? 'gemini-3.6-flash' : FALLBACK;
   return new Promise((resolve, reject) => {
     const ctls = []; let winner = null, started = 0, failed = 0, over = false, timer = 0, authorized = !chosen, pending = false;
@@ -458,7 +470,7 @@ function askRetry(prompt, img, onText, signal, onWinner, chosen) {
         if (over) return;
         if (!winner) { winner = model; clearTimeout(timer); ctls.forEach(x => { if (x !== c) x.abort(); }); onWinner?.(model); }
         if (winner === model) onText(t);
-      }, c.signal).then(v => { if (winner === model) end(resolve, v); }, e => {
+      }, c.signal, think).then(v => { if (winner === model) end(resolve, v); }, e => {
         if (winner && winner !== model) return;
         failed++;
         if (winner === model || [401, 403].includes(e.status)) { ctls.forEach(x => x.abort()); return end(reject, e); }
@@ -476,7 +488,7 @@ function startArticle(title, img, signal, known) {
   if (signal.aborted) abort(); else signal.addEventListener('abort', abort);
   let choose; const chosen = new Promise(f => { choose = f; });
   const a = { choose, chunks: [], listener: null, error: null, model: '', abort };
-  a.done = askRetry(pArticle(title, false, known), img, t => { a.chunks.push(t); a.listener?.(t); }, c.signal, m => { a.model = m; }, chosen);
+  a.done = askRetry(pArticle(title, false, known), img, t => { a.chunks.push(t); a.listener?.(t); }, c.signal, m => { a.model = m; }, chosen, title === WHOLE);
   a.done.catch(e => { a.error = e; });
   a.listen = f => { a.chunks.forEach(f); a.listener = f; };
   return a;
@@ -618,7 +630,7 @@ async function session(getImage) {
     let first = '', choice = '', auto = false;
     const ready = [], heard = new Set(), text = $('engine').value === 'texte';
     const titles = []; let listing = null;
-    const named = () => titles.filter(t => !plain(t));
+    const named = () => titles.filter(t => !plain(t)), plan = () => titles.filter(t => !wholePage(t));
     // Titre suivant, ou rien si l'appui arrive pendant l'attente
     const nextOrPick = async q => {
       const chosen = new Promise(f => { selectWake = () => f(null); });
@@ -632,7 +644,7 @@ async function session(getImage) {
       const go = () => {
         if (!alive() || picked !== null || current !== k) return;
         drop(k);                               // l'ancienne est arrêtée avant que la nouvelle parte
-        if (!ready[k] || ready[k].error) ready[k] = startArticle(t, img, signal, named());
+        if (!ready[k] || ready[k].error) ready[k] = startArticle(t, img, signal, plan());
       };
       // délai : un appui juste après l'annonce vise encore le titre précédent, déjà préparé
       if (previous >= 0) setTimeout(go, 620); else go();
@@ -753,7 +765,7 @@ async function session(getImage) {
     const rd = reader(x => sq.push(x), named(), choice);
     drop(picked);
     let art = ready[picked];
-    if (!art || (art.error && !art.chunks.length)) art = startArticle(choice, img, signal, named());
+    if (!art || (art.error && !art.chunks.length)) art = startArticle(choice, img, signal, plan());
     art.choose();
     const hear = t => {
       if (!alive()) return;
@@ -766,7 +778,7 @@ async function session(getImage) {
     const done = art.done.catch(e => {
       if (e.partial || art.chunks.length || !alive() || [401, 403, 429].includes(e.status)) throw e;
       intro.then(() => { if (alive()) say('Un instant, je réessaie.'); });
-      art = startArticle(choice, img.light, signal, named()); art.choose(); art.listen(hear);
+      art = startArticle(choice, img.light, signal, plan()); art.choose(); art.listen(hear);
       return art.done;
     });
     done.then(r => { reason = r; if (alive()) rd.end(); })
@@ -846,7 +858,7 @@ $('start').addEventListener('click', async () => {
   await hello;
 });
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && !$('app').hidden) keepAwake();
+  if (document.visibilityState === 'visible' && !$('app').hidden) { keepAwake(); update(); }
 });
 
 const show = () => {
@@ -862,6 +874,15 @@ $('rate').value = store.get('rate', '0.9');
 $('pause').value = store.get('pause12', '4.5');
 $('rate').oninput = $('pause').oninput = show; show();
 speechSynthesis.onvoiceschanged = pickVoice; pickVoice();
+// Safari garde parfois une ancienne version : si une plus récente est publiée, on l'ouvre
+async function update() {
+  try {
+    const t = await (await fetch(location.pathname + '?maj=' + Date.now(), { cache: 'no-store' })).text();
+    const n = +(t.match(/const VERSION = (\d+)/)?.[1] || 0);
+    if (n > VERSION && state === 'idle' && !capturing && !starting && !speechEnds.size && new URLSearchParams(location.search).get('v') !== String(n)) location.replace(location.pathname + '?v=' + n);
+  } catch {}
+}
+update();
 // Déjà réglé sur cet iPhone : prêt dès l'ouverture, sans toucher « Démarrer »
 if (store.get('pret', '') && $('key').value.trim()) {
   $('setup').hidden = true; $('app').hidden = false; setState('idle');
