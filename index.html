@@ -61,7 +61,7 @@
     <input id="pause" type="range" min="1" max="6" step="0.5">
     <button id="start" class="primary">Démarrer</button>
     <p id="setupMsg" role="alert"></p>
-    <p class="note">Version 12</p>
+    <p class="note">Version 13</p>
   </section>
 
   <section id="app" hidden>
@@ -180,14 +180,14 @@ const LIVE_SYSTEM = `Tu es la voix d'une personne qui voit mal. Tu lis à voix h
 Tu lis toujours mot pour mot et jusqu'à la dernière phrase, même si l'article est long. Tu ne résumes jamais, tu ne reformules pas, tu ne commentes pas, tu ne poses aucune question.
 Parle lentement et distinctement.`;
 
-let state = 'idle';      // idle | busy | titles | reading | transition
+let state = 'idle';      // idle | busy | titles | reading
 let run = 0;             // change à chaque annulation
 let ctl = null, stream = null, wake = null, voice = null;
 let picked = null, current = -1, previous = -1, currentSince = 0, lastPress = -Infinity;
 let selectWake = null, capturing = false, starting = false;
-const speechEnds = new Set();
+const speechEnds = new Set();      // phrases en cours : iOS oublie parfois d'en signaler la fin
 
-const LABEL = { idle: 'Appuyer', busy: 'Appuyer pour annuler', titles: 'Appuyer pour choisir', reading: 'Appuyer pour arrêter', transition: 'Patientez…' };
+const LABEL = { idle: 'Appuyer', busy: 'Patientez…', titles: 'Appuyer pour choisir', reading: 'Appuyer pour arrêter' };
 function setState(s) { state = s; const b = $('big'); b.className = s; b.textContent = LABEL[s]; }
 const info = t => { $('info').textContent = t; };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -316,7 +316,7 @@ async function ask(model, prompt, img, onText, signal) {
 function askRetry(prompt, img, onText, signal, onWinner, chosen) {
   const first = $('model').value, second = first === FALLBACK ? 'gemini-3.6-flash' : FALLBACK;
   return new Promise((resolve, reject) => {
-    const ctls = []; let winner = null, started = 0, failed = 0, over = false, timer = 0, authorized = !chosen, pending = null;
+    const ctls = []; let winner = null, started = 0, failed = 0, over = false, timer = 0, authorized = !chosen, pending = false;
     const end = (f, v) => { if (over) return; over = true; clearTimeout(timer); signal.removeEventListener('abort', stop); f(v); };
     const stop = () => { ctls.forEach(c => c.abort()); end(reject, new Error('arrêt')); };
     signal.addEventListener('abort', stop);
@@ -331,15 +331,13 @@ function askRetry(prompt, img, onText, signal, onWinner, chosen) {
       }, c.signal).then(v => { if (winner === model) end(resolve, v); }, e => {
         if (winner && winner !== model) return;
         failed++;
-        if (winner === model || [401, 403, 429].includes(e.status)) { ctls.forEach(x => x.abort()); return end(reject, e); }
-        if (started === 1 && !signal.aborted) {
-          if (authorized) launch(second); else pending = e;
-        } else if (failed === started) end(reject, e);
+        if (winner === model || [401, 403].includes(e.status)) { ctls.forEach(x => x.abort()); return end(reject, e); }
+        if (started === 1 && !signal.aborted) { if (authorized) launch(second); else pending = true; } else if (failed === started) end(reject, e);
       });
     };
     launch(first);
     const hedge = () => { if (!over && !winner) timer = setTimeout(() => launch(second), first === FALLBACK ? 4000 : 6000); };
-    if (chosen) chosen.then(() => { authorized = true; if (over) return; if (pending) launch(second); else hedge(); }); else hedge();
+    if (chosen) chosen.then(() => { authorized = true; if (pending) launch(second); else hedge(); }); else hedge();
   });
 }
 // Lecture d'un article, lancée d'avance pendant l'annonce de son titre
@@ -471,7 +469,7 @@ function queue() {
     }
   };
 }
-function cancel() { run++; ctl?.abort(); selectWake?.(); selectWake = null; hush(); }
+function cancel() { run++; ctl?.abort(); selectWake?.(); hush(); }
 
 async function session(getImage) {
   const id = ++run, alive = () => id === run;
@@ -490,25 +488,23 @@ async function session(getImage) {
     let first = '', choice = '', auto = false;
     const ready = [], heard = new Set(), text = $('engine').value === 'texte';
     const titles = []; let listing = null;
+    // Titre suivant, ou rien si l'appui arrive pendant l'attente
+    const nextOrPick = async q => {
+      const chosen = new Promise(f => { selectWake = () => f(null); });
+      const v = picked !== null || !alive() ? null : await Promise.race([q.next(), chosen]);
+      if (alive()) selectWake = null;
+      return v;
+    };
     // Une seule lecture préparée à la fois : plusieurs photos envoyées ensemble bloquent la connexion.
     const drop = keep => ready.forEach((x, k) => { if (k !== keep) { x.abort(); delete ready[k]; } });
     const prepare = (k, t) => {
-      const start = () => {
-        if (!alive() || state !== 'titles' || current !== k || picked !== null) return;
-        drop(k);
+      const go = () => {
+        if (!alive() || picked !== null || current !== k) return;
+        drop(k);                               // l'ancienne est arrêtée avant que la nouvelle parte
         if (!ready[k] || ready[k].error) ready[k] = startArticle(t, img, signal);
       };
-      // Conserver le titre précédent 650 ms pour absorber un appui tardif,
-      // puis interrompre sa préparation avant de lancer celle du nouveau titre.
-      if (previous >= 0) setTimeout(start, 650); else start();
-    };
-    const nextOrPick = async q => {
-      if (picked !== null || !alive()) return null;
-      let wakePick;
-      const selected = new Promise(resolve => { wakePick = () => resolve(null); selectWake = wakePick; });
-      const value = await Promise.race([q.next(), selected]);
-      if (selectWake === wakePick) selectWake = null;
-      return value;
+      // délai : un appui juste après l'annonce vise encore le titre précédent, déjà préparé
+      if (previous >= 0) setTimeout(go, 620); else go();
     };
     if (!direct) {
     const wait = say('Je regarde.');
@@ -542,7 +538,7 @@ async function session(getImage) {
       await say('Je ne vois pas de texte. Rapprochez la page et appuyez de nouveau.');
       return;
     }
-    picked = noTitle(title) ? 0 : null; // Sans titre, lecture directe.
+    picked = noTitle(title) ? 0 : null;      // page sans titre : rien à choisir, on lit directement
     current = previous = -1; if (picked === null) setState('titles');
     let i = 0;
     while (title !== null && picked === null) {
@@ -550,16 +546,16 @@ async function session(getImage) {
       if (text) prepare(current, title);
       await say(title + '.');
       if (!alive()) return;
-      const single = () => listed && !error && titles.length === 1;
-      for (let t = 0; t < +$('pause').value * 1000 && picked === null && alive() && !single(); t += 50) await sleep(50);
+      const single = () => listed && titles.length === 1;   // un seul titre : rien à choisir
+      for (let t = 0; t < +$('pause').value * 1000 && picked === null && !single(); t += 50) await sleep(50);
       if (!alive()) return;
       if (picked === null) title = await nextOrPick(q);
       if (!alive()) return;
-      if (picked === null && title === null && single()) { picked = 0; alone = true; }
+      if (picked === null && title === null && titles.length === 1) { picked = 0; alone = true; }
     }
     if (picked === null) {
-      drop(-1); setState('idle');
-      await say(error ? 'Je n\'ai pas pu lire tous les titres. Appuyez de nouveau.' : 'Aucun article choisi. Appuyez de nouveau pour analyser la page.');
+      setState('idle');
+      await say(error ? 'Je n\'ai pas pu lire tous les titres. Appuyez de nouveau.' : 'D\'accord, à bientôt.');
       return;
     }
 
@@ -569,13 +565,13 @@ async function session(getImage) {
 
     // Fin d'un article : redit les titres pas encore lus et attend un choix. Vrai si un titre est choisi.
     const another = async () => {
-      setState('transition'); // Les appuis durant le rappel ne l'annulent pas.
-      if (direct || wholePage(choice) || auto) { setState('idle'); await say(direct || auto ? 'Fin de l\'article.' : 'Fin de la page.'); return false; }
+      if (direct || wholePage(choice) || auto) { await say(direct ? 'Fin de l\'article.' : 'Fin de la page.'); return false; }
       heard.add(picked);
+      setState('busy');                        // un appui trop tôt ne coupe pas le rappel
       await Promise.all([listing, say(isSketch(choice) ? 'Fin du croquis.' : 'Fin de l\'article.')]);
       if (!alive()) return false;
       const left = titles.map((_, k) => k).filter(k => !heard.has(k) && titles[k] !== WHOLE);
-      if (!left.length) { setState('idle'); await say('Vous avez écouté toute la page.'); return false; }
+      if (!left.length) { await say('Vous avez écouté toute la page.'); return false; }
       $('text').textContent = 'Il reste\n\n' + left.map(k => titles[k]).join('\n');
       const ns = left.filter(k => isSketch(titles[k])).length, nt = left.length - ns;
       await say('Il reste ' + [nt ? (nt === 1 ? 'un titre' : nt + ' titres') : '', ns ? (ns === 1 ? 'un croquis' : ns + ' croquis') : ''].filter(Boolean).join(' et ') + '.');
@@ -589,7 +585,7 @@ async function session(getImage) {
         if (!alive()) return false;
         if (picked !== null) { choice = titles[picked]; return true; }
       }
-      drop(-1); setState('idle'); await say('Aucun autre article choisi. Appuyez de nouveau pour analyser la page.');
+      setState('idle'); await say('D\'accord, à bientôt.');
       return false;
     };
 
@@ -600,7 +596,7 @@ async function session(getImage) {
       const t = ((performance.now() - t1) / 1000).toFixed(1);
       info(`Photo : ${img.label}\n${first ? `Premier titre reçu en ${first}\n` : ''}Début de l'article reçu en ${t} s (${name})`);
     };
-    const intro = say(isSketch(choice) ? 'Voici le croquis.' : auto ? 'Je lis.' : choice === WHOLE ? 'Je lis toute la page.' : noTitle(choice) ? 'Texte de la page. Je lis.' : choice ? 'Je lis : ' + choice + '.' : 'Je lis.');
+    const intro = say(isSketch(choice) ? 'Voici le croquis.' : auto ? 'Je lis.' : choice === WHOLE ? 'Je lis toute la page.' : noTitle(choice) ? 'Cette page n\'a pas de titre. Je lis le texte.' : choice ? 'Je lis : ' + choice + '.' : 'Je lis.');
     let liveError = '';
     if ($('engine').value !== 'texte') {
       try {
@@ -622,7 +618,6 @@ async function session(getImage) {
     const rd = reader(x => sq.push(x));
     drop(picked);
     let art = ready[picked];
-    if (art?.error && [401, 403, 429].includes(art.error.status)) throw art.error;
     if (!art || (art.error && !art.chunks.length)) art = startArticle(choice, img, signal);
     art.choose();
     const hear = t => {
@@ -654,19 +649,21 @@ async function session(getImage) {
   } catch (e) {
     if (!alive()) return;
     info('Erreur : ' + e.message);
-    setState('idle');
-    await say([401, 403].includes(e.status) ? 'La clé Google est refusée.' : e.status === 429 ? 'La limite de Google est atteinte. Réessayez dans une minute.' : 'Je n\'ai pas réussi. Appuyez de nouveau.');
+    ctl.abort(); setState('idle');           // « Appuyez de nouveau » : un appui pendant la phrase compte
+    await say(/NotAllowed|NotFound|NotReadable/.test(e.name) || e.message === 'caméra' ? 'Je n\'ai pas accès à la caméra.' : [401, 403].includes(e.status) ? 'La clé Google est refusée.' : e.status === 429 ? 'La limite de Google est atteinte. Réessayez dans une minute.' : 'Je n\'ai pas réussi. Appuyez de nouveau.');
   } finally { if (alive()) { ctl.abort(); setState('idle'); } }   // coupe les lectures préparées pour rien
 }
 
 function press() {
   const now = performance.now();
-  if (state === 'transition') return;
   if (now - lastPress < 500) return;       // double appui involontaire
   lastPress = now;
+  if (capturing || starting || state === 'busy') {      // trop tôt : on ne perd ni la photo ni le rappel des titres
+    if (!speechEnds.size) say('Un instant.');
+    return;
+  }
   if (state === 'idle') {
-    if (capturing || starting) { hush(); say('Un instant.'); return; }
-    cancel(); pickVoice(); try { if ($('engine').value !== 'texte') openAudio(); } catch {}
+    cancel(); pickVoice(); try { openAudio(); } catch {}   // le son doit être ouvert pendant l'appui (iOS)
     keepAwake(); capturing = true;
     session(async () => {
       try { return (await Promise.all([capture(), say('Ne bougez plus.')]))[0]; }
@@ -674,13 +671,12 @@ function press() {
     });
   } else if (state === 'titles') {
     if (picked !== null) return;
-    if (current < 0) return;
-    picked = (now - currentSince < 600 && previous >= 0) ? previous : current; selectWake?.(); hush();
-  } else if (state === 'reading' || state === 'busy') {
-    const message = state === 'reading' ? 'Lecture arrêtée.' : 'Recherche annulée.';
+    // appui juste au début d'un titre : il visait sans doute le précédent
+    picked = (now - currentSince < 600 && previous >= 0) ? previous : current;
+    selectWake?.(); hush();
+  } else if (state === 'reading') {
     cancel(); setState('idle');
-    const stopped = run;
-    setTimeout(() => { if (state === 'idle' && stopped === run) say(message); }, 150);
+    setTimeout(() => { if (state === 'idle') say('Lecture arrêtée.'); }, 150);
   }
 }
 
@@ -699,18 +695,18 @@ $('settings').addEventListener('click', () => { cancel(); setState('idle'); $('a
 $('start').addEventListener('click', async () => {
   if (starting || capturing) return;
   if (!$('key').value.trim()) { $('setupMsg').textContent = 'Collez d\'abord votre clé Google.'; return; }
-  starting = true; $('start').disabled = true;
   store.set('modele7', $('model').value);
-  for (const k of ['key', 'mode', 'rate', 'pause']) store.set(k, $(k).value.trim());
+  store.set('pause12', $('pause').value);
+  for (const k of ['key', 'mode', 'rate']) store.set(k, $(k).value.trim());
   store.set('moteur3', $('engine').value);
-  $('setupMsg').textContent = '';
-  pickVoice(); try { if ($('engine').value !== 'texte') openAudio(); } catch {}
+  $('setupMsg').textContent = ''; starting = true; $('start').disabled = true;
+  pickVoice(); try { openAudio(); } catch {}
   const hello = say('Prêt. Appuyez pour lire. Ensuite, appuyez après le titre qui vous intéresse.');   // iOS exige ce premier son après un toucher
   try { await openCamera(); }
   catch (e) { closeCamera(); hush(); $('setupMsg').textContent = 'Caméra refusée ou absente : autorisez-la dans les réglages de Safari. (' + e.name + ')'; return; }
   finally { starting = false; $('start').disabled = false; }
   closeCamera();                           // l'autorisation est acquise
-  keepAwake(); store.set('installed11', 'yes');
+  keepAwake(); store.set('pret', 'oui');
   $('setup').hidden = true; $('app').hidden = false; $('big').blur(); setState('idle');
   await hello;
 });
@@ -728,15 +724,13 @@ if (!$('model').value) $('model').value = FALLBACK;
 $('engine').value = store.get('moteur3', 'texte');
 $('mode').value = store.get('mode', 'titres');
 $('rate').value = store.get('rate', '0.9');
-$('pause').value = store.get('pause', '4.5');
+$('pause').value = store.get('pause12', '4.5');
 $('rate').oninput = $('pause').oninput = show; show();
 speechSynthesis.onvoiceschanged = pickVoice; pickVoice();
-// Une fois configuré, le lecteur est prêt après rechargement. La caméra et
-// le son sont initialisés par le prochain appui, pas au chargement de la page.
-if (store.get('installed11', '') === 'yes' && $('key').value.trim()) {
+// Déjà réglé sur cet iPhone : prêt dès l'ouverture, sans toucher « Démarrer »
+if (store.get('pret', '') && $('key').value.trim()) {
   $('setup').hidden = true; $('app').hidden = false; setState('idle');
-  info('Prêt. Appuyez pour analyser le journal.');
-  keepAwake();
+  info('Prêt. Appuyez pour lire.'); keepAwake();
 }
 </script>
 </body>
