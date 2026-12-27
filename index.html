@@ -22,7 +22,7 @@
   .primary { width: 100%; margin-top: 22px; padding: 16px; border: 0; border-radius: 12px; background: #f2b632; color: #14181f; font-weight: 700; }
   #big { display: block; width: 100%; min-height: 34vh; border: 0; border-radius: 24px; background: #f2b632; color: #14181f; font-size: 34px; font-weight: 800; padding: 16px; touch-action: manipulation; }
   #big.busy { background: #8f9aa9; }
-  #big.titles { background: #6fc08a; }
+  #big.titles, #big.offer { background: #6fc08a; }
   #big.reading { background: #e8755f; }
   #video, #shot { display: block; width: 100%; max-height: 26vh; object-fit: contain; background: #000; border-radius: 14px; margin-top: 14px; }
   #info { margin: 14px 0; white-space: pre-line; color: #c9d0da; }
@@ -98,7 +98,7 @@
 
 <script>
 'use strict';
-const VERSION = 21;
+const VERSION = 22;
 const $ = id => document.getElementById(id);
 document.querySelectorAll('.ver').forEach(e => { e.textContent = 'Version ' + VERSION; });
 const store = {
@@ -116,6 +116,7 @@ Si la page commence par un texte sans titre, placé avant le premier titre, comm
 Si la page contient du texte mais aucun titre (roman, lettre, note, suite d'un article), réponds seulement : Texte de la page
 Après les titres, ajoute une ligne par croquis, schéma, dessin légendé, plan, carte, infographie ou graphique, sous la forme : Croquis : suivi de son sujet en moins de douze mots. Une carte de géographie compte comme un croquis ; une simple photographie, un logo ou une publicité, non.
 S'il n'y a ni texte lisible ni croquis, réponds : AUCUN
+Recopie chaque titre en entier et exactement, sans oublier de petit mot comme « ne » ou « pas ».
 Un titre par ligne, sans numéro, sans commentaire.`;
 const which = t => t ? `l'article « ${t} »` : 'le premier article';
 const WHOLE = 'Toute la page';
@@ -134,7 +135,7 @@ Repères à placer, chacun au début d'une nouvelle ligne :
 N'oublie aucun de ces repères : la personne ne voit pas la page et doit savoir ce qui est un titre. Exemple : [TITRE] Le printemps est en avance
 [CROQUIS] suivi seulement du nombre de croquis, en chiffres
 [DESCRIPTION] suivi de l'explication d'un croquis
-Croquis : on appelle croquis ${SKETCH}. Une simple photographie, un logo ou une publicité n'en est pas un.
+Croquis : on appelle croquis ${SKETCH}. Une photographie, même avec une légende, un logo ou une publicité n'en est jamais un : n'en parle pas.
 Ne lis pas mot à mot ce qui est écrit dans un croquis, et ne l'explique pas au milieu du texte.
 Ordre de lecture : termine une colonne de haut en bas avant de passer à la suivante. Écris chaque titre ou intertitre à sa place exacte, juste avant le texte imprimé directement sous lui, jamais plus tôt.
 Si la première colonne commence par la suite d'un texte sans titre au-dessus de lui, lis d'abord ce texte, puis le titre qui vient après.
@@ -154,7 +155,7 @@ const norm = t => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase
 // Plan déjà repéré : fixe l'ordre de lecture de toute la page
 const outline = known => '\nPlan déjà repéré sur cette page, à suivre dans cet ordre :\n' + known.filter(k => !isSketch(k)).map((k, i) =>
   `${i + 1}. ` + (plain(k) ? 'le texte sans titre du début de la page, lu en premier et sans rien annoncer' : `[TITRE] ${k}, puis le texte placé sous ce titre`)).join('\n')
-  + '\nSi un texte de la page manque dans ce plan, lis-le aussi, à sa place.';
+  + '\nSi un texte de la page manque dans ce plan, lis-le aussi, à sa place. Vérifie surtout le haut de la première colonne : elle commence souvent par la suite d\'un article, sans titre, à lire en premier.';
 const pArticle = (t, live, known = []) => {
   if (isSketch(t)) return `Tu es la voix d'une personne qui voit mal. Sur cette photo, explique seulement ce croquis : « ${t.replace(/^croquis\s*:\s*/i, '')} ». Ne lis pas les articles.\n${EXPLAIN}\nCommence directement par l'explication. Texte simple, sans titre ni mise en forme.`;
   const top = /^début de la page\.?$/i.test(t || ''), whole = wholePage(t);
@@ -162,7 +163,7 @@ const pArticle = (t, live, known = []) => {
     : whole ? 'lis intégralement tout le texte de la page, mot pour mot, de la première à la dernière ligne visible'
     : `lis intégralement ${which(t)}, mot pour mot, du titre jusqu'à la dernière phrase`;
   return `Tu es la voix d'une personne qui voit mal. Sur cette photo, ${what}, en respectant l'ordre des colonnes.
-${whole ? 'Si deux pages sont visibles, lis d\'abord celle de gauche, puis celle de droite. Ne lis pas les numéros de page.\n' : ''}Pour le texte : ne résume rien, ne reformule rien et n'ajoute aucun commentaire. Recolle les mots coupés en fin de ligne. Si un mot est illisible, signale-le. Ne lis pas les petits numéros de renvoi aux notes, et ne récite pas les adresses internet : dis seulement « adresse internet ».
+${whole ? 'Si deux pages sont visibles, lis d\'abord celle de gauche, puis celle de droite. Ne lis pas les numéros de page.\n' : ''}Pour le texte : ne résume rien, ne reformule rien et n'ajoute aucun commentaire. Recolle les mots coupés en fin de ligne. N'invente jamais : si des mots sont trop petits, flous ou cachés, dis « passage illisible » et continue au premier mot lisible, sans deviner la phrase d'après le sens. Vérifie les négations, les nombres et les fins de ligne. Ne saute aucune ligne. Ne lis pas les petits numéros de renvoi aux notes, et ne récite pas les adresses internet : dis seulement « adresse internet ».
 ${!whole && !top && t ? 'Le titre vient d\'être annoncé : commence juste après. ' : ''}${whole ? '' : 'Ne lis pas les légendes, les publicités, les autres articles ni la page voisine.\n'}Si le texte est coupé par le bord de la photo, termine le texte par « La suite n'est pas visible. » Texte simple, sans mise en forme.${live ? liveMarks : marks(whole) + (whole && known.some(k => !isSketch(k)) ? outline(known) : '')}`;
 };
 // Transforme le texte reçu en phrases à dire, en annonçant titres et croquis
@@ -187,20 +188,28 @@ function reader(push, known = [], told = '') {
   };
   const count = t => {
     const n = parseInt(t.match(/\d+/)?.[0] || '0', 10); if (!clean(t)) return;
-    total = n; kind = '';
-    if (n) push(n === 1 ? 'Il y a un croquis. Voici ce qu\'il montre.' : `Il y a ${n} croquis. Voici ce qu'ils montrent.`);
+    total += n; kind = '';
+  };
+  const announce = () => {
+    if (++sketches > 1) return push(`Croquis numéro ${sketches}.`);
+    if (total > 1) { push(`Il y a ${total} croquis. Voici ce qu'ils montrent.`); push('Croquis numéro 1.'); }
+    else push('Il y a un croquis. Voici ce qu\'il montre.');
   };
   const start = () => {                       // début de ligne : repère ou texte ordinaire ?
     const m = line.match(MARK) || line.match(BARE) || line.match(/^\s*(#)#*\s+(?=\S)/);
     if (m) {
       flush(); kind = m[1] === '#' ? 'TITRE' : m[1].toUpperCase(); line = line.slice(m[0].length);
-      if (kind === 'DESCRIPTION') { sketches++; push(total === 1 ? 'Croquis.' : `Croquis numéro ${sketches}.`); kind = ''; }
     }
     begun = true;
   };
   let whole = false;                          // la ligne entière est encore en attente
   const body = end => {
     if (end && !kind && whole && (names.has(norm(line)) || /^\s*\*\*[^*]+\*\*\s*$/.test(line))) { flush(); kind = 'INTERTITRE'; }
+    if (kind === 'DESCRIPTION') {              // Gemini décrit parfois une photo comme un croquis : on l'écarte
+      if (!end && line.length < 90) return;
+      if (/photographie|\bune photo\b/i.test(line.slice(0, 90))) kind = 'PHOTO'; else { announce(); kind = ''; }
+    }
+    if (kind === 'PHOTO') { line = ''; if (end) kind = ''; return; }
     if (kind) { if (end) { (kind === 'CROQUIS' ? count : heading)(line); line = ''; } return; }
     if (line.trim()) fresh = false;
     flow(line); line = ''; if (end) flow(' ');
@@ -231,7 +240,7 @@ let picked = null, current = -1, previous = -1, currentSince = 0, lastPress = -I
 let selectWake = null, capturing = false, starting = false;
 const speechEnds = new Set();      // phrases en cours : iOS oublie parfois d'en signaler la fin
 
-const LABEL = { idle: 'Appuyer', busy: 'Patientez…', titles: 'Appuyer pour choisir', reading: 'Appuyer pour arrêter' };
+const LABEL = { idle: 'Appuyer', busy: 'Patientez…', titles: 'Appuyer pour choisir', reading: 'Appuyer pour arrêter', offer: 'Appuyer pour reprendre' };
 function setState(s) { state = s; const b = $('big'); b.className = s; b.textContent = LABEL[s]; }
 const info = t => { $('info').textContent = t; };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -280,7 +289,7 @@ async function keepAwake() {
 }
 // Repère la feuille dans la photo : grande zone claire, peu colorée, avec du texte dedans.
 // Renvoie le cadre [x, y, largeur, hauteur] en proportions, ou null si le résultat est douteux.
-function findPage(src, w, h) {
+function findPage(src, w, h, outline) {
   const k = 200 / Math.max(w, h), W = Math.round(w * k), H = Math.round(h * k), N = W * H;
   const c = document.createElement('canvas'); c.width = W * 2; c.height = H * 2;
   const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(src, 0, 0, W * 2, H * 2);
@@ -301,9 +310,9 @@ function findPage(src, w, h) {
   const seen = new Uint8Array(N), found = [];
   for (let s = 0; s < N; s++) {
     if (!m[s] || seen[s]) continue;
-    const st = [s]; seen[s] = 1; let area = 0, tex = 0; const cols = new Uint16Array(W), rows = new Uint16Array(H);
+    const st = [s], ext = Array.from({ length: H }, () => [W, -1]); seen[s] = 1; let area = 0, tex = 0; const cols = new Uint16Array(W), rows = new Uint16Array(H);
     while (st.length) {
-      const n = st.pop(), x = n % W, y = (n - x) / W; area++; if (edge[n] > 14) tex++; cols[x]++; rows[y]++;
+      const n = st.pop(), x = n % W, y = (n - x) / W; area++; if (edge[n] > 14) tex++; cols[x]++; rows[y]++; if (x < ext[y][0]) ext[y][0] = x; if (x > ext[y][1]) ext[y][1] = x;
       for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
         const X = x + dx, Y = y + dy, q = Y * W + X;
         if (X >= 0 && Y >= 0 && X < W && Y < H && m[q] && !seen[q]) { seen[q] = 1; st.push(q); }
@@ -312,14 +321,39 @@ function findPage(src, w, h) {
     if (area < N * 0.03) continue;
     const span = a => { let i = 0, j = a.length - 1; while (a[i] < 2) i++; while (a[j] < 2) j--; return [i, j + 1]; };
     const [x0, x1] = span(cols), [y0, y1] = span(rows), box = (x1 - x0) * (y1 - y0);
-    found.push({ x0, x1, y0, y1, area, fill: area / box, tex: tex / area, score: area * Math.min(1, 0.15 + tex / area * 4) });
+    found.push({ ext, x0, x1, y0, y1, area, fill: area / box, tex: tex / area, score: area * Math.min(1, 0.15 + tex / area * 4) });
   }
   found.sort((a, b) => b.score - a.score);
   const f = found[0];
   if (!f || f.fill < 0.35 || f.tex < 0.05 || (found[1] && found[1].score > f.score * 0.6)) return null;
+  if (outline) return { rows: f.ext, k };
   const mx = (f.x1 - f.x0) * 0.05 + 1, my = (f.y1 - f.y0) * 0.05 + 1;
   const X0 = Math.max(0, f.x0 - mx), Y0 = Math.max(0, f.y0 - my), X1 = Math.min(W, f.x1 + mx), Y1 = Math.min(H, f.y1 + my);
   return [X0 / W, Y0 / H, (X1 - X0) / W, (Y1 - Y0) / H];
+}
+// Redresse la feuille : angle du plus petit rectangle qui entoure la zone claire, puis recadrage droit.
+// Renvoie { angle (degrés), cx, cy, w, h } en pixels de l'image, ou null.
+function pageShape(src, w, h) {
+  const info = findPage(src, w, h, true); if (!info) return null;
+  const { rows, k } = info, pts = [];
+  rows.forEach(([a, b], y) => { if (b >= a) pts.push([a, y], [b + 1, y + 1]); });
+  if (pts.length < 8) return null;
+  let best = null;
+  for (let d = -45; d <= 45; d += 1) {
+    const c = Math.cos(d * Math.PI / 180), s = Math.sin(d * Math.PI / 180);
+    let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
+    for (const [x, y] of pts) { const u = x * c + y * s, v = -x * s + y * c; if (u < x0) x0 = u; if (u > x1) x1 = u; if (v < y0) y0 = v; if (v > y1) y1 = v; }
+    const area = (x1 - x0) * (y1 - y0) * (1 + Math.abs(d) * 0.0005);
+    if (!best || area < best.area) best = { area, d, c, s, u: (x0 + x1) / 2, v: (y0 + y1) / 2, w: x1 - x0, h: y1 - y0 };
+  }
+  const b = best, m = 1.04;
+  return { angle: b.d, cx: (b.u * b.c - b.v * b.s) / k, cy: (b.u * b.s + b.v * b.c) / k, w: b.w * m / k, h: b.h * m / k };
+}
+function straighten(src, p) {
+  const c = document.createElement('canvas'); c.width = Math.round(p.w); c.height = Math.round(p.h);
+  const g = c.getContext('2d'); g.fillStyle = '#777'; g.fillRect(0, 0, c.width, c.height);
+  g.translate(c.width / 2, c.height / 2); g.rotate(-p.angle * Math.PI / 180); g.drawImage(src, -p.cx, -p.cy);
+  return c;
 }
 function shrink(src, w, h, max, q, up = 1) {
   const k = Math.min(up, max / Math.max(w, h));
@@ -337,13 +371,21 @@ function pack(src, w, h, label) {
 function toJpeg(src, w, h) {
   const frame = document.createElement('canvas'); frame.width = w; frame.height = h;
   frame.getContext('2d').drawImage(src, 0, 0);
+  // feuille penchée : on la redresse
+  let p = null; try { p = pageShape(frame, w, h); } catch {}
+  const small = (a, b) => (a / b > 1.2 ? a / 2 : a) < 1100;      // deux pages côte à côte : chacune n'a que la moitié des détails
+  if (p && Math.abs(p.angle) >= 4) {
+    const c = straighten(frame, p), img = pack(c, c.width, c.height, `page de ${c.width} × ${c.height}, redressée de ${Math.abs(p.angle)}°`);
+    img.far = small(p.w, p.h); img.wide = () => pack(frame, w, h, `entière ${w} × ${h}`);
+    return img;
+  }
   let box = null; try { box = findPage(frame, w, h); } catch {}
   if (!box || box[2] * box[3] > 0.85) return pack(frame, w, h, `${w} × ${h}`);
   const [x, y, a, b] = [box[0] * w, box[1] * h, box[2] * w, box[3] * h].map(Math.round);
   const page = document.createElement('canvas'); page.width = a; page.height = b;
   page.getContext('2d').drawImage(frame, x, y, a, b, 0, 0, a, b);
   const img = pack(page, a, b, `page de ${a} × ${b} dans ${w} × ${h}`);
-  img.far = Math.min(a, b) < 1300;
+  img.far = small(a, b);
   img.wide = () => pack(frame, w, h, `entière ${w} × ${h}`);      // si la page a été mal repérée
   return img;
 }
@@ -508,12 +550,12 @@ function askRetry(prompt, img, onText, signal, onWinner, chosen, think, log) {
   });
 }
 // Lecture d'un article, lancée d'avance pendant l'annonce de son titre
-function startArticle(title, img, signal, known) {
+function startArticle(title, img, signal, known, after = '') {
   const c = new AbortController(), abort = () => c.abort();
   if (signal.aborted) abort(); else signal.addEventListener('abort', abort);
   let choose; const chosen = new Promise(f => { choose = f; });
   const a = { choose, log: [], chunks: [], listener: null, error: null, model: '', abort };
-  a.done = askRetry(pArticle(title, false, known), img, t => { a.chunks.push(t); a.listener?.(t); }, c.signal, m => { a.model = m; }, chosen, title === WHOLE, a.log);
+  a.done = askRetry(pArticle(title, false, known) + (after ? `\nTu as déjà lu le début, jusqu'à ces mots : « ${after} ». Reprends exactement juste après, sans rien répéter, et va jusqu'à la fin.` : ''), img, t => { a.chunks.push(t); a.listener?.(t); }, c.signal, m => { a.model = m; }, chosen, title === WHOLE, a.log);
   a.done.catch(e => { a.error = e; });
   a.listen = f => { a.chunks.forEach(f); a.listener = f; };
   return a;
@@ -672,7 +714,7 @@ async function playPart(a, signal, onFirst, patience = 8000) {
         x.start(at); at += b.duration; ends.push([at, b.duration]); live.add(x); x.onended = () => live.delete(x);
         if (k === 1) onFirst?.();
       }
-      while (ends.length && ends[0][0] <= ctx.currentTime) { a.heard += ends.shift()[1]; a.from++; }
+      while (ends.length && ends[0][0] <= ctx.currentTime) { a.heard += ends.shift()[1]; a.from++; a.tick?.(); }
       if (a.ended && !a.error && k >= a.chunks.length && ctx.currentTime >= at) return 'ok';
       if (a.error && (!a.started || ctx.currentTime >= at)) return a.heard > 0 || base > 0 ? 'cut' : 'none';   // on finit ce qui est déjà reçu
       if (!running) { ctx.resume().catch(() => {}); if ((stuck += 40) > 1500) return 'stuck'; } else stuck = 0;
@@ -684,16 +726,15 @@ async function playPart(a, signal, onFirst, patience = 8000) {
   } finally { kill(); signal.removeEventListener('abort', kill); }
 }
 const HEAD = /^(Titre|Sous-titre|Croquis|Il y a (un|\d+) croquis)\b/;
-const sentences = t => t.split(/\n+|(?<=[.!?…]) (?=\S)/).filter(x => x.trim());
 const joinUp = l => l.reduce((g, x, i) => g + (i ? (HEAD.test(x) || HEAD.test(l[i - 1]) ? '\n\n' : ' ') : '') + x, '');
 // Lit la file de phrases : passages groupés, le suivant préparé pendant que le précédent est dit
-async function readNaturally(sq, before, signal, alive, note, pause) {
+async function readNaturally(sq, before, signal, alive, note, pause, mark = () => {}, start = 0) {
   ttsLog.length = 0;
   const parts = [], more = queue(); let dead = false, finished = false, waiting = null, playing = 0;
   const wake = () => { if (waiting) { waiting(); waiting = null; } };
   const group = (async () => {
-    let l = [], size = 0, n = 0;
-    const out = () => { if (l.length) { more.push(joinUp(l)); n++; l = []; size = 0; } };
+    let l = [], size = 0, n = 0, at = start;
+    const out = () => { if (l.length) { more.push({ items: l, base: at }); at += l.length; n++; l = []; size = 0; } };
     for (let x; (x = await sq.next()) !== null;) {
       if (HEAD.test(x) && size >= 250) out();       // des passages assez longs : moins de demandes à Google
       l.push(x); size += x.length + 1;
@@ -706,7 +747,7 @@ async function readNaturally(sq, before, signal, alive, note, pause) {
     for (let t; (t = await more.next()) !== null;) {
       while (parts.length > playing + 1 && alive()) await sleep(60);
       if (!alive()) return;
-      parts.push(voicePart(t, signal, !parts.length)); wake();
+      parts.push(Object.assign(voicePart(joinUp(t.items), signal, !parts.length), t)); wake();
     }
   })().finally(() => { finished = true; wake(); });
   await before;
@@ -721,7 +762,10 @@ async function readNaturally(sq, before, signal, alive, note, pause) {
     if (HEAD.test(a.text)) await sleep(400);
     await pause();                          // laisse finir « Un instant »
     let patience = playing ? 4000 : 6000, renewed = 0;
+    // phrase en cours, estimée d'après la durée entendue : plutôt un peu avant qu'après
+    const where = a => { let c = a.heard * Math.min(pace, 16) * 0.85, j = 0; while (j < a.items.length - 1 && c > a.items[j].length + 1) c -= a.items[j++].length + 1; return j; };
     while (a && alive()) {
+      a.tick = () => mark(a.base + where(a)); a.tick();
       const res = dead ? 'none' : await playPart(a, signal, first, patience);
       if (!alive()) return;
       if (res === 'ok') { if (a.heard > 3) pace = a.text.length / a.heard; break; }
@@ -729,13 +773,11 @@ async function readNaturally(sq, before, signal, alive, note, pause) {
       if (a.error && [401, 403].includes(a.error.status)) dead = true;
       if (!dead || a.error) cause = a.error?.message || (res === 'stuck' ? 'son bloqué' : held(0) && held(1) ? 'limite de Google atteinte' : 'Google tarde');
       a.drop();
-      let left = sentences(a.text);
-      if (a.heard > 0) {                    // reprend au début de la phrase interrompue, plutôt un peu avant qu'après
-        let c = a.heard * Math.min(pace, 16) * 0.85; while (left.length > 1 && c > left[0].length + 1) c -= left.shift().length + 1;
-      }
+      const j = where(a), left = a.items.slice(j), base = a.base + j;
       // Secours : l'iPhone dit une seule phrase pendant que Gemini prépare la suite, puis lui rend la parole
-      const line = left.shift(), rest = joinUp(left);
-      a = rest ? (dead ? { text: rest, heard: 0, drop() {} } : voicePart(rest, signal, true)) : null;
+      const line = left.shift();
+      a = left.length ? Object.assign(dead ? { text: joinUp(left), heard: 0, drop() {} } : voicePart(joinUp(left), signal, true), { items: left, base: base + 1 }) : null;
+      mark(base);
       spare++; status(); renewed = 0; patience = 700;
       if (line) await say(line);
     }
@@ -855,6 +897,61 @@ function queue() {
 }
 function cancel() { run++; ctl?.abort(); selectWake?.(); hush(); }
 
+// Une lecture en cours : ses phrases, la phrase atteinte, et si tout le texte est arrivé
+const makeRec = (choice, items = [], i = 0) => ({ choice, items, i, closed: false, cut: '', error: null, wakes: [],
+  ping() { this.wakes.splice(0).forEach(f => f()); }, push(x) { this.items.push(x); this.ping(); } });
+const RESUME_MS = 3 * 3600e3;
+const keep = rec => store.set('reprise', JSON.stringify({ choice: rec.choice, items: rec.items, i: rec.i, whole: rec.closed && !rec.cut, t: Date.now() }));
+const forget = () => store.set('reprise', '');
+function kept() {
+  try { const o = JSON.parse(store.get('reprise', '')); return o && Date.now() - o.t < RESUME_MS && o.items.length > o.i ? o : null; } catch { return null; }
+}
+let halt = null, accepted = false, lastFar = -Infinity;
+// Pose une question à laquelle un clic répond oui
+async function offer(text, alive) {
+  accepted = false; setState('offer');
+  await sleep(150); if (alive() && !accepted) await say(text);
+  for (let t = 0; t < 5000 && !accepted && alive(); t += 50) await sleep(50);
+  return accepted;
+}
+// Lit à partir de la phrase atteinte. Vrai si un clic a arrêté la lecture.
+async function playRec(rec, lead, signal, alive, note, pause) {
+  const rc = new AbortController(), link = () => rc.abort(), going = () => alive() && !rc.signal.aborted;
+  signal.addEventListener('abort', link); if (signal.aborted) link();
+  halt = () => { rc.abort(); rec.ping(); }; setState('reading');
+  let k = rec.i; const start = rec.i;
+  const feed = { async next() {
+    while (k >= rec.items.length && !rec.closed && going()) await new Promise(f => rec.wakes.push(f));
+    return going() && k < rec.items.length ? rec.items[k++] : null;
+  } };
+  const mark = i => { if (going() && i !== rec.i) { rec.i = i; keep(rec); } };
+  try {
+    await lead;
+    if (!going()) return alive();
+    keep(rec);
+    if ($('reader').value !== 'iphone' && actx) await readNaturally(feed, null, rc.signal, going, note, pause, mark, start);
+    else for (let s; (s = await feed.next()) !== null;) { mark(k - 1); if (/^(Titre|Sous-titre|Croquis)\b/.test(s)) await sleep(400); if (!going()) break; await say(s); }
+    return alive() && rc.signal.aborted;
+  } finally { halt = null; signal.removeEventListener('abort', link); }
+}
+// La page a été fermée ou rechargée pendant une lecture : propose de la finir
+async function recover(old) {
+  const id = ++run, alive = () => id === run; ctl = new AbortController(); const signal = ctl.signal;
+  const rec = makeRec(old.choice, old.items, old.i); rec.closed = true; rec.cut = old.whole ? '' : 'suite non gardée';
+  try {
+    for (let first = true; ; first = false) {
+      const yes = await offer(first ? 'La dernière lecture a été interrompue. Pour la reprendre, cliquez.' : 'Lecture arrêtée. Pour reprendre, cliquez.', alive);
+      if (!alive()) return;
+      if (!yes) { forget(); if (first) return begin(); setState('idle'); await say('Pour une nouvelle page, cliquez.'); return; }
+      $('shot').hidden = true; info('Reprise de la dernière lecture'); $('text').textContent = rec.choice + '\n\n' + rec.items.slice(rec.i).join('\n');
+      if (!await playRec(rec, say('Je reprends.'), signal, alive, t => info('Reprise de la dernière lecture\n' + t), async () => {})) break;
+    }
+    if (!alive()) return;
+    forget(); setState('idle');
+    await say(old.whole ? 'Fin de la lecture.' : 'Je n\'ai pas gardé la suite. Pour la lire, reprenez la page.');
+  } finally { if (alive()) { ctl.abort(); setState('idle'); } }
+}
+
 async function session(getImage) {
   const id = ++run, alive = () => id === run;
   ctl = new AbortController();
@@ -866,7 +963,7 @@ async function session(getImage) {
     let img = await getImage();
     if (!alive()) return;
     const shot = ((performance.now() - tp) / 1000).toFixed(1);
-    img.label += `, prise en ${shot} s` + (img.note ? '\n' + img.note : '') + (img.far ? '\nPage un peu loin : rapprochez l\'iPhone si possible.' : '');
+    img.label += `, prise en ${shot} s` + (img.note ? '\n' + img.note : '') + (img.far ? '\nPage un peu loin : montrez une seule page, plus près.' : '');
     $('shot').src = 'data:image/jpeg;base64,' + img.small.data; $('shot').hidden = false;
     const t0 = performance.now(), secs = () => ((performance.now() - t0) / 1000).toFixed(1);
     const direct = $('mode').value === 'premier';
@@ -893,7 +990,10 @@ async function session(getImage) {
       if (previous >= 0) setTimeout(go, 620); else go();
     };
     if (!direct) {
-    const wait = sleep(400).then(() => alive() ? say('Je regarde.') : null);   // après les deux notes ; la recherche, elle, part tout de suite
+    const wait = sleep(400).then(() => alive() ? say('Je regarde.') : null).then(() => {
+      if (!img.far || !alive() || Date.now() - lastFar < 6e5) return;      // au plus une fois toutes les dix minutes
+      lastFar = Date.now(); return say('La page est un peu loin. Pour une lecture plus sûre, montrez une seule page, plus près.');
+    });   // après les deux notes ; la recherche, elle, part tout de suite
 
     // 1. Titres
     const q = queue();
@@ -1009,39 +1109,67 @@ async function session(getImage) {
         liveError = '\nLive indisponible : ' + e.message;   // on continue avec Gemini normal
       }
     }
-    let raw = '', aerr = null, reason = '', t2 = '';
+    const rec = makeRec(choice); let raw = '', t2 = '', extra = '';
     // pas de long silence : un mot rassure si le texte tarde
-    intro.then(() => sleep(3000)).then(() => { if (alive() && !t2 && !aerr) filler = say('Un instant.'); });
-    const rd = reader(x => sq.push(x), named(), choice);
+    intro.then(() => sleep(3000)).then(() => { if (alive() && !t2 && !rec.closed && state === 'reading') filler = say('Un instant.'); });
+    let rd = reader(x => rec.push(x), named(), choice);
     drop(picked);
     art = ready[picked];
     if (!art || (art.error && !art.chunks.length)) art = startArticle(choice, img, signal, plan());
     failLog = () => [...titleLog, ...art.log].join(' ; ');
-    art.choose();
     const hear = t => {
       if (!alive()) return;
       if (!t2) { t2 = '1'; times(art.model); info($('info').textContent + liveError); }
       raw += t; $('text').textContent = (choice ? choice + '\n\n' : '') + shown(raw).trim();
       rd.add(t);
     };
-    art.listen(hear);
-    // Aucune réponse : dernier essai, seul sur la connexion, avec une photo plus légère
-    const done = art.done.catch(e => {
-      if (e.partial || art.chunks.length || !alive() || [401, 403, 429].includes(e.status)) throw e;
-      const old = art.log; art = startArticle(choice, img.light, signal, plan()); art.log.unshift(...old); art.choose(); art.listen(hear);
-      return art.done;
-    });
-    done.then(r => { reason = r; if (alive()) rd.end(); })
-      .catch(e => { aerr = e; if (alive()) rd.end(); }).finally(() => sq.close());
+    // Reçoit le texte ; s'il est coupé en route, redemande la suite à partir de la dernière phrase reçue
+    const receive = async again => {
+      for (let n = again ? 1 : 0; n < 4; n++) {
+        let why = '', err = null;
+        try {
+          if (n) {
+            const last = rec.items.slice(-4).map(norm), after = rec.items.slice(-3).join(' ').replace(/(Sous-t|T)itre : /g, '').slice(-240);
+            let fresh = 0; raw += '\n';
+            rd = reader(x => { if (fresh++ < 4 && last.includes(norm(x))) return; rec.push(x); }, named(), rec.items.length ? '' : choice);
+            art = startArticle(choice, img, signal, plan(), after);
+          }
+          art.choose(); art.listen(hear);
+          // Aucune réponse : dernier essai avec une photo plus légère
+          why = await art.done.catch(e => {
+            if (n || e.partial || art.chunks.length || !alive() || [401, 403, 429].includes(e.status)) throw e;
+            const old = art.log; art = startArticle(choice, img.light, signal, plan()); art.log.unshift(...old); art.choose(); art.listen(hear);
+            return art.done;
+          });
+        } catch (e) { err = e; }
+        if (!alive()) return;
+        if (!err && (!why || why === 'STOP')) { rd.end(); rec.cut = ''; rec.error = null; break; }
+        rec.cut = err ? err.message : why; rec.error = err; extra += `\nTexte coupé (${rec.cut.slice(0, 80)})`;
+        if (err && !err.partial && !rec.items.length) break;
+        if (err && [401, 403].includes(err.status)) break;
+        await sleep(400 * n);
+      }
+      rec.closed = true; rec.ping();
+    };
+    receive(false);
 
-    await intro;
-    if ($('reader').value !== 'iphone' && actx) await readNaturally(sq, intro, signal, alive, (base => t => { base ??= $('info').textContent; info(base + '\n' + t); })(null), () => filler);
-    else for (let s; alive() && (s = await sq.next()) !== null;) { if (/^(Titre|Sous-titre|Croquis)\b/.test(s)) await sleep(400); if (!alive()) return; await say(s); }
-    if (!alive()) return;
-    if (aerr && !aerr.partial) throw aerr;
-    const cut = aerr || (reason && reason !== 'STOP');
-    if (cut) info($('info').textContent + `\nLecture interrompue : ${aerr ? aerr.message : reason}`);
-    if (cut) { setState('idle'); await say('La lecture a été interrompue. Appuyez pour recommencer.'); return; }
+    let lead = intro, base = null;
+    const note = t => { base ??= $('info').textContent; info(base + extra + '\n' + t); };
+    for (;;) {
+      const stopped = await playRec(rec, lead, signal, alive, note, () => filler);
+      if (!alive()) return;
+      if (!stopped) {
+        if (rec.error && !rec.items.length) { forget(); throw rec.error; }
+        if (!rec.cut) break;
+        rec.i = rec.items.length;              // tout ce qui est arrivé a été dit
+      }
+      const yes = await offer(stopped ? 'Lecture arrêtée. Pour reprendre, cliquez.' : 'La lecture a été interrompue. Pour la reprendre, cliquez.', alive);
+      if (!alive()) return;
+      if (!yes) { forget(); setState('idle'); await say('Pour une nouvelle page, cliquez.'); return; }
+      if (rec.cut && rec.closed) { rec.closed = false; receive(true); }
+      lead = say('Je reprends.');
+    }
+    forget();
     if (!await another()) return;
     }
   } catch (e) {
@@ -1061,22 +1189,29 @@ function press() {
     if (!speechEnds.size) say('Un instant.');
     return;
   }
+  if (state === 'offer') { accepted = true; hush(); return; }
   if (state === 'idle') {
     cancel(); pickVoice(); try { openAudio(); } catch {}   // le son doit être ouvert pendant l'appui (iOS)
-    keepAwake(); capturing = true;
-    session(async () => {
-      try { return await capture(say('Ne bougez plus.')); }
-      finally { closeCamera(); capturing = false; }
-    });
+    keepAwake();
+    const old = kept(); if (old) recover(old); else begin();
   } else if (state === 'titles') {
     if (picked !== null) return;
     // appui juste au début d'un titre : il visait sans doute le précédent
     picked = (now - currentSince < 600 && previous >= 0) ? previous : current;
     selectWake?.(); hush();
   } else if (state === 'reading') {
+    if (halt) { halt(); hush(); return; }      // la page propose ensuite de reprendre
     cancel(); setState('idle');
     setTimeout(() => { if (state === 'idle') say('Lecture arrêtée. Pour recommencer, cliquez.'); }, 150);
   }
+}
+// Nouvelle page : photo, puis titres
+function begin() {
+  forget(); capturing = true;
+  session(async () => {
+    try { return await capture(say('Ne bougez plus.')); }
+    finally { closeCamera(); capturing = false; }
+  });
 }
 
 /* ---------- Commandes ---------- */
@@ -1088,7 +1223,7 @@ addEventListener('keydown', e => {           // le Flic se présente comme un cl
 $('fileBtn').addEventListener('click', () => $('file').click());
 $('file').addEventListener('change', () => {
   const f = $('file').files[0]; $('file').value = '';
-  if (f && !capturing && !starting) { cancel(); session(() => fromFile(f)); }
+  if (f && !capturing && !starting) { cancel(); forget(); session(() => fromFile(f)); }
 });
 $('settings').addEventListener('click', () => { cancel(); setState('idle'); $('app').hidden = true; $('setup').hidden = false; });
 // Exemple de voix, pour choisir avec la personne qui écoute
